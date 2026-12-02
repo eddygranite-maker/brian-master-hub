@@ -23,7 +23,6 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
-import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.CircularProgressIndicator
@@ -56,11 +55,11 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.example.aibutlerbrian.tuya.LightingRoom
+import com.example.aibutlerbrian.tuya.TuyaApiException
 import com.example.aibutlerbrian.tuya.TuyaCloudClient
 import com.example.aibutlerbrian.tuya.TuyaCredentials
 import com.example.aibutlerbrian.tuya.TuyaDevice
 import com.example.aibutlerbrian.tuya.TuyaPrefs
-import com.example.aibutlerbrian.tuya.TuyaScene
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.coroutineScope
@@ -78,6 +77,18 @@ private val ErrorTextLight = Color(0xFFFFB4AB)
 private val SuccessBgDark = Color(0xFF1A3024)
 private val SuccessTextLight = Color(0xFFA7E3B8)
 
+private fun formatTuyaError(prefix: String, error: Throwable): String {
+    return if (error is TuyaApiException) {
+        val codeText = error.code?.toString() ?: "unknown"
+        val msgText = error.tuyaMessage?.takeIf { it.isNotBlank() }
+            ?: error.message
+            ?: "Command failed"
+        "$prefix — Tuya error $codeText: $msgText\nEndpoint: ${error.endpoint}"
+    } else {
+        "$prefix — ${error.message ?: "Command failed"}"
+    }
+}
+
 @Composable
 internal fun LightingScreen(
     onBack: () -> Unit,
@@ -92,14 +103,11 @@ internal fun LightingScreen(
     val selectedRoom = LightingRoom.fromKey(selectedRoomKey) ?: LightingRoom.LIVING_ROOM
 
     var bulbs by remember { mutableStateOf<List<TuyaDevice>>(emptyList()) }
-    var scenes by remember { mutableStateOf<List<TuyaScene>>(emptyList()) }
     var isRefreshing by remember { mutableStateOf(false) }
     var isBulkCommandRunning by remember { mutableStateOf(false) }
     var busyDeviceIds by remember { mutableStateOf<Set<String>>(emptySet()) }
-    var busySceneIds by remember { mutableStateOf<Set<String>>(emptySet()) }
 
     var inlineError by remember { mutableStateOf<String?>(null) }
-    var sceneLoadError by remember { mutableStateOf<String?>(null) }
     var statusBanner by remember { mutableStateOf<String?>(null) }
     var hasLoadedOnce by remember { mutableStateOf(false) }
 
@@ -108,43 +116,25 @@ internal fun LightingScreen(
     fun refreshAll(creds: TuyaCredentials = credentials) {
         if (!creds.isConfigured) {
             bulbs = emptyList()
-            scenes = emptyList()
             inlineError = null
-            sceneLoadError = null
+            statusBanner = null
             hasLoadedOnce = false
             return
         }
         scope.launch {
             isRefreshing = true
             inlineError = null
-            sceneLoadError = null
             statusBanner = null
 
             try {
-                val (devicesResult, scenesResult) = coroutineScope {
-                    val devicesDeferred = async {
-                        runCatching {
-                            sharedTuyaClient.getUserDevices(creds, refreshStatuses = true)
-                        }
-                    }
-                    val scenesDeferred = async {
-                        runCatching {
-                            sharedTuyaClient.getTapToRunScenes(creds)
-                        }
-                    }
-                    devicesDeferred.await() to scenesDeferred.await()
+                val devicesResult = runCatching {
+                    sharedTuyaClient.getUserDevices(creds, refreshStatuses = true, fetchFunctions = true)
                 }
 
                 devicesResult.onSuccess { allDevices ->
                     bulbs = allDevices.filter { it.isControllableLight }
                 }.onFailure { err ->
-                    inlineError = err.message ?: "Failed to load Tuya devices."
-                }
-
-                scenesResult.onSuccess { discoveredScenes ->
-                    scenes = discoveredScenes
-                }.onFailure { err ->
-                    sceneLoadError = err.message ?: "Failed to load Tap-to-Run scenes."
+                    inlineError = formatTuyaError("Load devices", err)
                 }
 
                 hasLoadedOnce = true
@@ -169,43 +159,32 @@ internal fun LightingScreen(
             )
         }
     }
-    val scenesByRoom = remember(scenes, roomAssignments) {
-        scenes.groupBy { scene ->
-            TuyaPrefs.resolveRoom(
-                assignments = roomAssignments,
-                itemKey = TuyaPrefs.sceneAssignmentKey(scene.id),
-                itemName = scene.name
-            )
-        }
-    }
 
     val currentRoomBulbs = bulbsByRoom[selectedRoom].orEmpty()
-    val currentRoomScenes = scenesByRoom[selectedRoom].orEmpty()
 
     fun toggleBulb(device: TuyaDevice, turnOn: Boolean) {
-        val switchCode = device.switchCode
-        if (switchCode == null) {
-            inlineError = "${device.name} does not expose a supported power control (switch_led, switch_1, switch, or power)."
+        if (!device.canTogglePower) {
+            statusBanner = null
+            inlineError = "${device.name} does not expose a supported power control (IR command, switch_led, switch_1, switch, or power)."
             return
         }
-        val commandValue = device.powerCommandValue(switchCode, turnOn)
         scope.launch {
             busyDeviceIds = busyDeviceIds + device.id
             inlineError = null
+            statusBanner = null
             try {
-                sharedTuyaClient.setDevicePower(
+                sharedTuyaClient.toggleDevicePower(
                     credentials = credentials,
-                    deviceId = device.id,
-                    switchCode = switchCode,
-                    isOn = turnOn,
-                    commandValue = commandValue
+                    device = device,
+                    turnOn = turnOn
                 )
                 bulbs = bulbs.map { item ->
-                    if (item.id == device.id) item.withUpdatedStatus(switchCode, commandValue) else item
+                    if (item.id == device.id) item.withUpdatedPowerState(turnOn) else item
                 }
                 statusBanner = "${device.name} turned ${if (turnOn) "on" else "off"}."
             } catch (e: Exception) {
-                inlineError = "${device.name}: ${e.message ?: "command failed"}"
+                statusBanner = null
+                inlineError = formatTuyaError(device.name, e)
             } finally {
                 busyDeviceIds = busyDeviceIds - device.id
             }
@@ -219,6 +198,7 @@ internal fun LightingScreen(
         scope.launch {
             busyDeviceIds = busyDeviceIds + device.id
             inlineError = null
+            statusBanner = null
             try {
                 sharedTuyaClient.setDeviceBrightness(
                     credentials = credentials,
@@ -240,7 +220,8 @@ internal fun LightingScreen(
                 }
                 statusBanner = "${device.name} brightness set to $targetPercent%."
             } catch (e: Exception) {
-                inlineError = "${device.name}: ${e.message ?: "brightness command failed"}"
+                statusBanner = null
+                inlineError = formatTuyaError(device.name, e)
             } finally {
                 busyDeviceIds = busyDeviceIds - device.id
             }
@@ -248,7 +229,7 @@ internal fun LightingScreen(
     }
 
     fun setRoomPower(turnOn: Boolean) {
-        val targets = currentRoomBulbs.filter { it.switchCode != null }
+        val targets = currentRoomBulbs.filter { it.canTogglePower }
         if (targets.isEmpty()) {
             statusBanner = "No controllable lights in ${selectedRoom.label}."
             return
@@ -261,61 +242,42 @@ internal fun LightingScreen(
                 val results = coroutineScope {
                     targets.map { device ->
                         async {
-                            val code = device.switchCode!!
-                            val commandValue = device.powerCommandValue(code, turnOn)
                             val outcome = runCatching {
-                                sharedTuyaClient.setDevicePower(
+                                sharedTuyaClient.toggleDevicePower(
                                     credentials = credentials,
-                                    deviceId = device.id,
-                                    switchCode = code,
-                                    isOn = turnOn,
-                                    commandValue = commandValue
+                                    device = device,
+                                    turnOn = turnOn
                                 )
                             }
-                            Triple(device, code to commandValue, outcome)
+                            device to outcome
                         }
                     }.awaitAll()
                 }
 
-                val succeededById = results
-                    .filter { it.third.isSuccess }
-                    .associate { it.first.id to it.second }
-                if (succeededById.isNotEmpty()) {
+                val succeededIds = results
+                    .filter { it.second.isSuccess }
+                    .map { it.first.id }
+                    .toSet()
+                if (succeededIds.isNotEmpty()) {
                     bulbs = bulbs.map { item ->
-                        val update = succeededById[item.id]
-                        if (update != null) item.withUpdatedStatus(update.first, update.second) else item
+                        if (item.id in succeededIds) item.withUpdatedPowerState(turnOn) else item
                     }
                 }
 
-                val failures = results.mapNotNull { (device, _, outcome) ->
+                val failures = results.mapNotNull { (device, outcome) ->
                     outcome.exceptionOrNull()?.let { err ->
-                        "${device.name}: ${err.message ?: "failed"}"
+                        formatTuyaError(device.name, err)
                     }
                 }
                 if (failures.isNotEmpty()) {
-                    inlineError = failures.joinToString("\n")
+                    inlineError = failures.joinToString("\n\n")
                 }
-                if (succeededById.isNotEmpty()) {
+                if (succeededIds.isNotEmpty()) {
                     val action = if (turnOn) "on" else "off"
-                    statusBanner = "Turned $action ${succeededById.size}/${targets.size} lights in ${selectedRoom.label}."
+                    statusBanner = "Turned $action ${succeededIds.size}/${targets.size} lights in ${selectedRoom.label}."
                 }
             } finally {
                 isBulkCommandRunning = false
-            }
-        }
-    }
-
-    fun triggerTapToRunScene(scene: TuyaScene) {
-        scope.launch {
-            busySceneIds = busySceneIds + scene.id
-            inlineError = null
-            try {
-                sharedTuyaClient.triggerScene(credentials, scene)
-                statusBanner = "Triggered scene \"${scene.name}\"."
-            } catch (e: Exception) {
-                inlineError = "Scene \"${scene.name}\": ${e.message ?: "trigger failed"}"
-            } finally {
-                busySceneIds = busySceneIds - scene.id
             }
         }
     }
@@ -353,7 +315,7 @@ internal fun LightingScreen(
                     text = when {
                         !credentials.isConfigured -> "Tap ⚙ to configure Tuya EU"
                         isRefreshing -> "Syncing with Tuya Cloud…"
-                        else -> "Tuya Cloud EU • ${bulbs.size} lights, ${scenes.size} scenes"
+                        else -> "Tuya Cloud EU • ${bulbs.size} ${if (bulbs.size == 1) "light" else "lights"}"
                     },
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
@@ -402,7 +364,7 @@ internal fun LightingScreen(
             ) {
                 LightingRoom.entries.forEach { room ->
                     val isSelected = room == selectedRoom
-                    val count = bulbsByRoom[room].orEmpty().size + scenesByRoom[room].orEmpty().size
+                    val count = bulbsByRoom[room].orEmpty().size
                     val label = if (count > 0) "${room.label} ($count)" else room.label
                     Surface(
                         modifier = Modifier
@@ -480,6 +442,50 @@ internal fun LightingScreen(
 
         Spacer(modifier = Modifier.height(10.dp))
 
+        // Pinned error / status banners so toggle failures are always immediately visible
+        if (!inlineError.isNullOrBlank()) {
+            InlineErrorCard(
+                title = "Tuya Error",
+                message = inlineError.orEmpty(),
+                onDismiss = { inlineError = null },
+                onRetry = if (credentials.isConfigured) {
+                    { refreshAll() }
+                } else null
+            )
+            Spacer(modifier = Modifier.height(10.dp))
+        }
+
+        if (!statusBanner.isNullOrBlank()) {
+            Surface(
+                modifier = Modifier.fillMaxWidth(),
+                shape = RoundedCornerShape(12.dp),
+                color = SuccessBgDark,
+                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline)
+            ) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 12.dp, vertical = 8.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween
+                ) {
+                    Text(
+                        text = statusBanner.orEmpty(),
+                        modifier = Modifier.weight(1f),
+                        style = MaterialTheme.typography.bodySmall,
+                        color = SuccessTextLight
+                    )
+                    TextButton(
+                        onClick = { statusBanner = null },
+                        contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp)
+                    ) {
+                        Text("OK", style = MaterialTheme.typography.labelMedium)
+                    }
+                }
+            }
+            Spacer(modifier = Modifier.height(10.dp))
+        }
+
         LazyColumn(
             modifier = Modifier
                 .weight(1f)
@@ -487,51 +493,6 @@ internal fun LightingScreen(
             contentPadding = PaddingValues(bottom = 28.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp)
         ) {
-            if (!inlineError.isNullOrBlank()) {
-                item(key = "inline_error") {
-                    InlineErrorCard(
-                        title = "Tuya Error",
-                        message = inlineError.orEmpty(),
-                        onDismiss = { inlineError = null },
-                        onRetry = if (credentials.isConfigured) {
-                            { refreshAll() }
-                        } else null
-                    )
-                }
-            }
-
-            if (!statusBanner.isNullOrBlank()) {
-                item(key = "status_banner") {
-                    Surface(
-                        modifier = Modifier.fillMaxWidth(),
-                        shape = RoundedCornerShape(12.dp),
-                        color = SuccessBgDark,
-                        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline)
-                    ) {
-                        Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .padding(horizontal = 12.dp, vertical = 8.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.SpaceBetween
-                        ) {
-                            Text(
-                                text = statusBanner.orEmpty(),
-                                modifier = Modifier.weight(1f),
-                                style = MaterialTheme.typography.bodySmall,
-                                color = SuccessTextLight
-                            )
-                            TextButton(
-                                onClick = { statusBanner = null },
-                                contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp)
-                            ) {
-                                Text("OK", style = MaterialTheme.typography.labelMedium)
-                            }
-                        }
-                    }
-                }
-            }
-
             if (!credentials.isConfigured) {
                 item(key = "setup_card") {
                     Card(
@@ -550,7 +511,7 @@ internal fun LightingScreen(
                                 fontWeight = FontWeight.SemiBold
                             )
                             Text(
-                                text = "Enter your Tuya IoT Project Access ID, Access Secret, and linked app User UID to control smart bulbs and Tap-to-Run IR lighting scenes.",
+                                text = "Enter your Tuya IoT Project Access ID, Access Secret, and linked app User UID to control smart bulbs and virtual IR lights.",
                                 style = MaterialTheme.typography.bodyMedium,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant
                             )
@@ -610,80 +571,6 @@ internal fun LightingScreen(
                                 roomAssignments = TuyaPrefs.setRoomAssignment(
                                     context = context,
                                     itemKey = TuyaPrefs.bulbAssignmentKey(device.id),
-                                    room = targetRoom
-                                )
-                            }
-                        )
-                    }
-                }
-
-                // Scenes / IR Lights Section
-                item(key = "scenes_header") {
-                    Column(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(top = 6.dp),
-                        verticalArrangement = Arrangement.spacedBy(2.dp)
-                    ) {
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.SpaceBetween
-                        ) {
-                            Text(
-                                text = "Scenes / IR Lights",
-                                style = MaterialTheme.typography.titleMedium,
-                                fontWeight = FontWeight.Bold
-                            )
-                            Text(
-                                text = "${currentRoomScenes.size} in ${selectedRoom.label}",
-                                style = MaterialTheme.typography.bodySmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant
-                            )
-                        }
-                        Text(
-                            text = "Tap-to-Run scenes (e.g. Spots & Brothers)",
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant
-                        )
-                    }
-                }
-
-                if (!sceneLoadError.isNullOrBlank()) {
-                    item(key = "scene_load_error") {
-                        InlineErrorCard(
-                            title = "Could not load Tap-to-Run scenes",
-                            message = sceneLoadError.orEmpty(),
-                            onDismiss = { sceneLoadError = null },
-                            onRetry = { refreshAll() }
-                        )
-                    }
-                }
-
-                if (currentRoomScenes.isEmpty() && sceneLoadError.isNullOrBlank()) {
-                    item(key = "scenes_empty") {
-                        val otherRoomSceneCount = scenesByRoom[selectedRoom.other()].orEmpty().size
-                        EmptySectionCard(
-                            text = when {
-                                isRefreshing && !hasLoadedOnce -> "Loading Tap-to-Run scenes…"
-                                otherRoomSceneCount > 0 ->
-                                    "No scenes assigned to ${selectedRoom.label}. Check ${selectedRoom.other().label} ($otherRoomSceneCount) to reassign scenes here."
-                                else ->
-                                    "No Tap-to-Run scenes found for this Tuya home."
-                            }
-                        )
-                    }
-                } else {
-                    items(currentRoomScenes, key = { "scene_${it.id}" }) { scene ->
-                        SceneTriggerCard(
-                            scene = scene,
-                            assignedRoom = selectedRoom,
-                            isBusy = scene.id in busySceneIds,
-                            onTrigger = { triggerTapToRunScene(scene) },
-                            onAssignRoom = { targetRoom ->
-                                roomAssignments = TuyaPrefs.setRoomAssignment(
-                                    context = context,
-                                    itemKey = TuyaPrefs.sceneAssignmentKey(scene.id),
                                     room = targetRoom
                                 )
                             }
@@ -789,7 +676,7 @@ private fun BulbControlCard(
                         )
                         val stateSummary = buildString {
                             append(if (device.online) "Online" else "Offline")
-                            if (device.isIrLightDevice) {
+                            if (device.usesInfraredApi || device.isIrLightDevice) {
                                 append(" • IR")
                             }
                             append(" • ")
@@ -817,7 +704,7 @@ private fun BulbControlCard(
                     Switch(
                         checked = device.isOn,
                         onCheckedChange = { checked -> onToggle(checked) },
-                        enabled = device.switchCode != null
+                        enabled = device.canTogglePower
                     )
                 }
             }
@@ -854,61 +741,6 @@ private fun BulbControlCard(
                         valueRange = 1f..100f,
                         enabled = !isBusy,
                         modifier = Modifier.fillMaxWidth()
-                    )
-                }
-            }
-
-            RoomAssignmentRow(
-                assignedRoom = assignedRoom,
-                onAssignRoom = onAssignRoom
-            )
-        }
-    }
-}
-
-@Composable
-private fun SceneTriggerCard(
-    scene: TuyaScene,
-    assignedRoom: LightingRoom,
-    isBusy: Boolean,
-    onTrigger: () -> Unit,
-    onAssignRoom: (LightingRoom) -> Unit
-) {
-    Card(
-        modifier = Modifier.fillMaxWidth(),
-        shape = RoundedCornerShape(16.dp),
-        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
-        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant)
-    ) {
-        Column(
-            modifier = Modifier.padding(14.dp),
-            verticalArrangement = Arrangement.spacedBy(10.dp)
-        ) {
-            Button(
-                onClick = onTrigger,
-                enabled = !isBusy,
-                modifier = Modifier.fillMaxWidth(),
-                shape = RoundedCornerShape(12.dp),
-                contentPadding = PaddingValues(horizontal = 16.dp, vertical = 14.dp),
-                colors = ButtonDefaults.buttonColors(
-                    containerColor = MaterialTheme.colorScheme.primaryContainer,
-                    contentColor = MaterialTheme.colorScheme.onPrimaryContainer
-                )
-            ) {
-                if (isBusy) {
-                    CircularProgressIndicator(
-                        modifier = Modifier.size(16.dp),
-                        strokeWidth = 2.dp
-                    )
-                    Spacer(modifier = Modifier.width(8.dp))
-                    Text("Triggering ${scene.name}…")
-                } else {
-                    Text(
-                        text = "✦  ${scene.name}",
-                        style = MaterialTheme.typography.titleSmall,
-                        fontWeight = FontWeight.SemiBold,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis
                     )
                 }
             }
@@ -1135,14 +967,14 @@ private fun TuyaSettingsDialog(
                                 val result = testClient.testConnection(draftCredentials)
                                 testSuccessMessage = buildString {
                                     append("Connected! Found ${result.deviceCount} device(s)")
-                                    append(" (${result.lightCount} light(s))")
-                                    append(" and ${result.sceneCount} Tap-to-Run scene(s).")
-                                    if (!result.sceneWarning.isNullOrBlank()) {
-                                        append("\nScene note: ${result.sceneWarning}")
+                                    append(" (${result.lightCount} light(s)")
+                                    if (result.irLightCount > 0) {
+                                        append(", ${result.irLightCount} IR")
                                     }
+                                    append(").")
                                 }
                             } catch (e: Exception) {
-                                testErrorMessage = e.message ?: "Connection test failed."
+                                testErrorMessage = formatTuyaError("Connection test", e)
                             } finally {
                                 isTesting = false
                             }

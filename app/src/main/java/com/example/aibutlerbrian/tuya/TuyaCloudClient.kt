@@ -45,6 +45,63 @@ data class TuyaDeviceFunction(
     val values: String = ""
 )
 
+data class TuyaIrKey(
+    val key: String,
+    val keyId: Int?,
+    val keyName: String,
+    val standardKey: Boolean = true
+)
+
+data class TuyaIrRemoteInfo(
+    val infraredId: String,
+    val categoryId: Int?,
+    val remoteIndex: Int?,
+    val keys: List<TuyaIrKey>
+) {
+    fun resolvePowerKey(turnOn: Boolean): TuyaIrKey? {
+        if (keys.isEmpty()) return null
+
+        val specificTargets = if (turnOn) {
+            listOf("poweron", "turnon", "lighton", "switchon", "on", "open", "开", "打开")
+        } else {
+            listOf("poweroff", "turnoff", "lightoff", "switchoff", "off", "close", "关", "关闭")
+        }
+        val toggleTargets = listOf("power", "powertoggle", "powerswitch", "switch", "keypower", "电源", "开关")
+
+        fun normalizedCandidates(k: TuyaIrKey): List<String> =
+            listOf(k.key, k.keyName)
+                .map { it.lowercase(Locale.UK).replace(Regex("[^a-z0-9\\u4e00-\\u9fa5]+"), "") }
+                .filter { it.isNotEmpty() }
+
+        for (target in specificTargets) {
+            keys.firstOrNull { item ->
+                normalizedCandidates(item).any { it == target }
+            }?.let { return it }
+        }
+
+        for (target in toggleTargets) {
+            keys.firstOrNull { item ->
+                normalizedCandidates(item).any { it == target }
+            }?.let { return it }
+        }
+
+        val forbidden = if (turnOn) "off" else "on"
+        keys.firstOrNull { item ->
+            normalizedCandidates(item).any { cand ->
+                (cand.contains("power") || cand.contains("switch")) && !cand.contains(forbidden)
+            }
+        }?.let { return it }
+
+        keys.firstOrNull { item ->
+            normalizedCandidates(item).any { cand ->
+                cand.contains("power") || cand.contains("switch")
+            }
+        }?.let { return it }
+
+        return keys.firstOrNull()
+    }
+}
+
 data class TuyaDevice(
     val id: String,
     val name: String,
@@ -53,8 +110,15 @@ data class TuyaDevice(
     val online: Boolean,
     val status: List<TuyaStatusItem>,
     val functions: List<TuyaDeviceFunction> = emptyList(),
-    val isSubDevice: Boolean = false
+    val isSubDevice: Boolean = false,
+    val gatewayId: String? = null,
+    val infraredHubId: String? = null,
+    val irRemoteInfo: TuyaIrRemoteInfo? = null
 ) {
+    val hasSwitchLed: Boolean
+        get() = functions.any { it.code.equals("switch_led", ignoreCase = true) } ||
+            status.any { it.code.equals("switch_led", ignoreCase = true) }
+
     val explicitSwitchCode: String?
         get() = findSwitchCodeInFunctions() ?: findSwitchCodeInStatus()
 
@@ -88,20 +152,33 @@ data class TuyaDevice(
     val isRawHub: Boolean
         get() {
             if (isSubDevice) return false
-            return category.lowercase(Locale.UK) in RAW_HUB_CATEGORIES
+            val cat = category.lowercase(Locale.UK)
+            val prod = productName.lowercase(Locale.UK)
+            return cat in RAW_HUB_CATEGORIES || prod.contains("s06-t1-3s")
         }
 
-    private val isNonLightAppliance: Boolean
+    val isNonLightAppliance: Boolean
         get() = category.lowercase(Locale.UK) in NON_LIGHT_APPLIANCE_CATEGORIES
 
     val isIrLightDevice: Boolean
         get() {
             if (isRawHub || isNonLightAppliance) return false
+            if (irRemoteInfo != null) return true
             val cat = category.lowercase(Locale.UK)
             if (cat in IR_LIGHT_CATEGORIES) return true
             if (cat.startsWith("infrared_") || cat.startsWith("ir_")) return true
-            if (isSubDevice && cat !in LIGHT_CATEGORIES) return true
+            if (isSubDevice && !hasSwitchLed) return true
+            if (!hasSwitchLed && infraredHubId != null && explicitSwitchCode == null) return true
             return false
+        }
+
+    val usesInfraredApi: Boolean
+        get() {
+            if (isRawHub || hasSwitchLed) return false
+            val hubId = infraredHubId ?: return false
+            if (hubId.isBlank()) return false
+            val hasIrKeys = irRemoteInfo?.keys?.isNotEmpty() == true
+            return hasIrKeys || (isIrLightDevice && explicitSwitchCode == null)
         }
 
     val switchCode: String?
@@ -110,6 +187,9 @@ data class TuyaDevice(
             isIrLightDevice -> "power"
             else -> null
         }
+
+    val canTogglePower: Boolean
+        get() = usesInfraredApi || switchCode != null
 
     fun powerCommandValue(code: String, turnOn: Boolean): Any {
         val fn = functions.firstOrNull { it.code.equals(code, ignoreCase = true) }
@@ -124,7 +204,7 @@ data class TuyaDevice(
 
     val isOn: Boolean
         get() {
-            val code = switchCode ?: return false
+            val code = switchCode ?: "power"
             val raw = status.firstOrNull { it.code.equals(code, ignoreCase = true) }?.value
             return when (raw) {
                 is Boolean -> raw
@@ -139,6 +219,7 @@ data class TuyaDevice(
 
     val brightnessCode: String?
         get() {
+            if (usesInfraredApi) return null
             val codes = (functions.map { it.code } + status.map { it.code }).toSet()
             return when {
                 "bright_value_v2" in codes -> "bright_value_v2"
@@ -193,10 +274,10 @@ data class TuyaDevice(
 
     val isControllableLight: Boolean
         get() {
-            if (isNonLightAppliance) return false
-            if (isRawHub) return explicitSwitchCode != null
+            if (isRawHub || isNonLightAppliance) return false
             return category.lowercase(Locale.UK) in LIGHT_CATEGORIES ||
                 isIrLightDevice ||
+                usesInfraredApi ||
                 explicitSwitchCode != null ||
                 brightnessCode != null
         }
@@ -210,6 +291,12 @@ data class TuyaDevice(
             updated.add(TuyaStatusItem(code, value))
         }
         return copy(status = updated)
+    }
+
+    fun withUpdatedPowerState(turnOn: Boolean): TuyaDevice {
+        val code = switchCode ?: "power"
+        val value = if (usesInfraredApi) turnOn else powerCommandValue(code, turnOn)
+        return withUpdatedStatus(code, value)
     }
 
     companion object {
@@ -245,7 +332,7 @@ data class TuyaDevice(
         )
 
         val RAW_HUB_CATEGORIES = setOf(
-            "wnykq", // Universal IR remote hub (raw spot controller)
+            "wnykq", // Universal IR remote hub (e.g. S06-T1-3S)
             "wg2",   // Gateway / hub
             "wfcon"  // Wi-Fi connector / bridge
         )
@@ -307,24 +394,10 @@ data class TuyaDevice(
     }
 }
 
-data class TuyaHome(
-    val homeId: String,
-    val name: String
-)
-
-data class TuyaScene(
-    val id: String,
-    val name: String,
-    val homeId: String,
-    val homeName: String,
-    val enabled: Boolean
-)
-
 data class TuyaConnectionTestResult(
     val deviceCount: Int,
     val lightCount: Int,
-    val sceneCount: Int,
-    val sceneWarning: String? = null
+    val irLightCount: Int = 0
 )
 
 class TuyaCloudClient(
@@ -418,6 +491,10 @@ class TuyaCloudClient(
                 val obj = devicesArray.optJSONObject(index) ?: continue
                 val id = obj.optString("id").trim()
                 if (id.isEmpty()) continue
+                val gatewayId = obj.optString("gateway_id")
+                    .ifBlank { obj.optString("parent_id") }
+                    .trim()
+                    .ifBlank { null }
                 add(
                     TuyaDevice(
                         id = id,
@@ -426,19 +503,31 @@ class TuyaCloudClient(
                         productName = obj.optString("product_name"),
                         online = obj.optBoolean("online", false),
                         status = parseStatusArray(obj.optJSONArray("status")),
-                        isSubDevice = obj.optBoolean("sub", false)
+                        isSubDevice = obj.optBoolean("sub", false),
+                        gatewayId = gatewayId
                     )
                 )
             }
         }
 
-        if ((!refreshStatuses && !fetchFunctions) || rawDevices.isEmpty()) {
+        if (rawDevices.isEmpty()) {
             return rawDevices
         }
+
+        val primaryIrHubId = rawDevices.firstOrNull {
+            !it.isSubDevice && (
+                it.category.equals("wnykq", ignoreCase = true) ||
+                    it.productName.contains("S06-T1-3S", ignoreCase = true)
+                )
+        }?.id ?: rawDevices.firstOrNull { it.isRawHub }?.id
 
         return coroutineScope {
             rawDevices.map { device ->
                 async {
+                    if (device.isRawHub) {
+                        return@async device
+                    }
+
                     val functionsDeferred = if (fetchFunctions) {
                         async {
                             runCatching { getDeviceFunctions(credentials, device.id) }.getOrNull()
@@ -453,12 +542,30 @@ class TuyaCloudClient(
                     } else {
                         null
                     }
+
                     val liveFunctions = functionsDeferred?.await()
                     val liveStatus = statusDeferred?.await()
-                    device.copy(
+                    val enriched = device.copy(
                         status = if (!liveStatus.isNullOrEmpty()) liveStatus else device.status,
                         functions = liveFunctions ?: device.functions
                     )
+
+                    val resolvedHubId = enriched.gatewayId ?: primaryIrHubId
+                    val shouldFetchIrKeys = resolvedHubId != null &&
+                        !enriched.hasSwitchLed &&
+                        !enriched.isNonLightAppliance
+
+                    if (shouldFetchIrKeys) {
+                        val irInfo = runCatching {
+                            getInfraredRemoteKeys(credentials, resolvedHubId!!, enriched.id)
+                        }.getOrNull()
+                        enriched.copy(
+                            infraredHubId = resolvedHubId,
+                            irRemoteInfo = irInfo
+                        )
+                    } else {
+                        enriched
+                    }
                 }
             }.awaitAll()
         }
@@ -492,12 +599,109 @@ class TuyaCloudClient(
         return parseFunctionsArray(functionsArray)
     }
 
+    suspend fun getInfraredRemoteKeys(
+        credentials: TuyaCredentials,
+        infraredId: String,
+        remoteId: String
+    ): TuyaIrRemoteInfo {
+        requireCredentials(credentials, requireUid = false)
+        val path = "/v2.0/infrareds/$infraredId/remotes/$remoteId/keys"
+        val root = executeAuthorizedRequest(
+            method = "GET",
+            path = path,
+            credentials = credentials
+        )
+        val resultObj = root.optJSONObject("result")
+        val categoryId = resultObj?.takeIf {
+            it.has("category_id") && !it.isNull("category_id")
+        }?.optInt("category_id")
+        val remoteIndex = resultObj?.takeIf {
+            it.has("remote_index") && !it.isNull("remote_index")
+        }?.optInt("remote_index")
+        val keyArray = extractArray(root.opt("result"), "key_list", "keys", "list")
+        val keys = buildList {
+            for (index in 0 until keyArray.length()) {
+                val item = keyArray.optJSONObject(index) ?: continue
+                val key = item.optString("key").trim()
+                val keyId = if (item.has("key_id") && !item.isNull("key_id")) {
+                    when (val raw = item.opt("key_id")) {
+                        is Number -> raw.toInt()
+                        is String -> raw.trim().toIntOrNull()
+                        else -> null
+                    }
+                } else {
+                    null
+                }
+                val keyName = item.optString("key_name").trim().ifBlank { key }
+                val standardKey = item.optBoolean("standard_key", true)
+                if (key.isNotEmpty() || keyId != null || keyName.isNotEmpty()) {
+                    add(
+                        TuyaIrKey(
+                            key = key,
+                            keyId = keyId,
+                            keyName = keyName,
+                            standardKey = standardKey
+                        )
+                    )
+                }
+            }
+        }
+        return TuyaIrRemoteInfo(
+            infraredId = infraredId,
+            categoryId = categoryId,
+            remoteIndex = remoteIndex,
+            keys = keys
+        )
+    }
+
+    suspend fun sendInfraredCommand(
+        credentials: TuyaCredentials,
+        infraredId: String,
+        remoteId: String,
+        categoryId: Int?,
+        remoteIndex: Int?,
+        irKey: TuyaIrKey?
+    ): Boolean {
+        requireCredentials(credentials, requireUid = false)
+        val path = "/v2.0/infrareds/$infraredId/remotes/$remoteId/command"
+        val payloadObj = JSONObject()
+        if (categoryId != null) {
+            payloadObj.put("category_id", categoryId)
+        }
+        if (remoteIndex != null) {
+            payloadObj.put("remote_index", remoteIndex)
+        }
+        if (irKey != null) {
+            if (irKey.key.isNotBlank()) {
+                payloadObj.put("key", irKey.key)
+            }
+            if (irKey.keyId != null) {
+                payloadObj.put("key_id", irKey.keyId)
+            }
+            if (irKey.key.isBlank() && irKey.keyId == null && irKey.keyName.isNotBlank()) {
+                payloadObj.put("key", irKey.keyName)
+            }
+        } else {
+            payloadObj.put("key", "Power")
+        }
+
+        val root = executeAuthorizedRequest(
+            method = "POST",
+            path = path,
+            body = payloadObj.toString(),
+            credentials = credentials
+        )
+        verifyCommandResult(root, path)
+        return true
+    }
+
     suspend fun sendDeviceCommands(
         credentials: TuyaCredentials,
         deviceId: String,
         commands: List<TuyaCommand>
     ): Boolean {
         requireCredentials(credentials, requireUid = false)
+        val path = "/v1.0/iot-03/devices/$deviceId/commands"
         val cmdArray = JSONArray()
         commands.forEach { cmd ->
             cmdArray.put(
@@ -509,11 +713,12 @@ class TuyaCloudClient(
         val payload = JSONObject().put("commands", cmdArray).toString()
         val root = executeAuthorizedRequest(
             method = "POST",
-            path = "/v1.0/iot-03/devices/$deviceId/commands",
+            path = path,
             body = payload,
             credentials = credentials
         )
-        return root.optBoolean("result", true)
+        verifyCommandResult(root, path)
+        return true
     }
 
     suspend fun setDevicePower(
@@ -527,6 +732,51 @@ class TuyaCloudClient(
         deviceId = deviceId,
         commands = listOf(TuyaCommand(code = switchCode, value = commandValue))
     )
+
+    suspend fun toggleDevicePower(
+        credentials: TuyaCredentials,
+        device: TuyaDevice,
+        turnOn: Boolean
+    ): Boolean {
+        if (device.usesInfraredApi) {
+            val hubId = device.infraredHubId
+                ?: throw TuyaApiException(
+                    code = null,
+                    tuyaMessage = "Missing IR blaster hub ID",
+                    endpoint = "/v2.0/infrareds/{infrared_id}/remotes/${device.id}/command",
+                    message = "Cannot control ${device.name}: IR blaster hub (wnykq) not found."
+                )
+            val remoteInfo = device.irRemoteInfo ?: runCatching {
+                getInfraredRemoteKeys(credentials, hubId, device.id)
+            }.getOrNull()
+
+            val selectedKey = remoteInfo?.resolvePowerKey(turnOn)
+            return sendInfraredCommand(
+                credentials = credentials,
+                infraredId = hubId,
+                remoteId = device.id,
+                categoryId = remoteInfo?.categoryId,
+                remoteIndex = remoteInfo?.remoteIndex,
+                irKey = selectedKey
+            )
+        }
+
+        val switchCode = device.switchCode
+            ?: throw TuyaApiException(
+                code = null,
+                tuyaMessage = "No supported power code found",
+                endpoint = "/v1.0/iot-03/devices/${device.id}/commands",
+                message = "${device.name} does not expose a supported power control (switch_led, switch_1, switch, or power)."
+            )
+        val commandValue = device.powerCommandValue(switchCode, turnOn)
+        return setDevicePower(
+            credentials = credentials,
+            deviceId = device.id,
+            switchCode = switchCode,
+            isOn = turnOn,
+            commandValue = commandValue
+        )
+    }
 
     suspend fun setDeviceBrightness(
         credentials: TuyaCredentials,
@@ -548,134 +798,53 @@ class TuyaCloudClient(
         )
     }
 
-    suspend fun getUserHomes(credentials: TuyaCredentials): List<TuyaHome> {
-        requireCredentials(credentials, requireUid = true)
-        val root = executeAuthorizedRequest(
-            method = "GET",
-            path = "/v1.0/users/${credentials.userUid}/homes",
-            credentials = credentials
-        )
-        val array = extractArray(root.opt("result"), "list", "homes")
-        return buildList {
-            for (index in 0 until array.length()) {
-                val obj = array.optJSONObject(index) ?: continue
-                val homeId = when (val rawId = obj.opt("home_id")) {
-                    is Number -> rawId.toLong().toString()
-                    is String -> rawId.trim()
-                    else -> ""
-                }
-                if (homeId.isNotEmpty()) {
-                    add(
-                        TuyaHome(
-                            homeId = homeId,
-                            name = obj.optString("name").ifBlank { "Home $homeId" }
-                        )
-                    )
-                }
-            }
-        }
-    }
-
-    suspend fun getTapToRunScenes(credentials: TuyaCredentials): List<TuyaScene> {
-        val homes = getUserHomes(credentials)
-        if (homes.isEmpty()) return emptyList()
-
-        val allScenes = linkedMapOf<String, TuyaScene>()
-        var lastError: TuyaApiException? = null
-
-        for (home in homes) {
-            val result = runCatching {
-                listHomeScenes(credentials, home)
-            }
-            result.onSuccess { homeScenes ->
-                homeScenes.forEach { scene -> allScenes.putIfAbsent(scene.id, scene) }
-            }.onFailure { err ->
-                if (err is TuyaApiException) {
-                    lastError = err
-                }
-            }
-        }
-
-        if (allScenes.isEmpty() && lastError != null) {
-            throw lastError!!
-        }
-        return allScenes.values.toList()
-    }
-
-    private suspend fun listHomeScenes(
-        credentials: TuyaCredentials,
-        home: TuyaHome
-    ): List<TuyaScene> {
-        val root = executeAuthorizedRequest(
-            method = "GET",
-            path = "/v1.0/homes/${home.homeId}/scenes",
-            credentials = credentials
-        )
-        val list = extractArray(root.opt("result"), "list", "scenes")
-        return buildList {
-            for (index in 0 until list.length()) {
-                val obj = list.optJSONObject(index) ?: continue
-                val id = obj.optString("scene_id").ifBlank { obj.optString("id") }.trim()
-                if (id.isEmpty()) continue
-                val statusStr = obj.optString("status")
-                val enabled = when {
-                    obj.has("enabled") -> obj.optBoolean("enabled", true)
-                    statusStr.isNotBlank() -> statusStr == "1" || statusStr.equals("enable", ignoreCase = true)
-                    else -> true
-                }
-                add(
-                    TuyaScene(
-                        id = id,
-                        name = obj.optString("name").ifBlank { "Scene $id" },
-                        homeId = home.homeId,
-                        homeName = home.name,
-                        enabled = enabled
-                    )
-                )
-            }
-        }
-    }
-
-    suspend fun triggerScene(
-        credentials: TuyaCredentials,
-        scene: TuyaScene
-    ): Boolean {
-        requireCredentials(credentials, requireUid = false)
-        if (scene.homeId.isBlank()) {
-            throw TuyaApiException(
-                code = null,
-                tuyaMessage = "Missing home_id for scene ${scene.id}",
-                endpoint = "/v1.0/homes/{home_id}/scenes/${scene.id}/trigger",
-                message = "Cannot trigger scene \"${scene.name}\": missing Tuya home ID."
-            )
-        }
-        val root = executeAuthorizedRequest(
-            method = "POST",
-            path = "/v1.0/homes/${scene.homeId}/scenes/${scene.id}/trigger",
-            body = "",
-            credentials = credentials
-        )
-        return root.optBoolean("result", true)
-    }
-
     suspend fun testConnection(credentials: TuyaCredentials): TuyaConnectionTestResult {
         invalidateToken()
         getAccessToken(credentials, forceRefresh = true)
-        val devices = getUserDevices(credentials, refreshStatuses = false)
+        val devices = getUserDevices(credentials, refreshStatuses = false, fetchFunctions = true)
         val lights = devices.filter { it.isControllableLight }
-        var sceneWarning: String? = null
-        val scenes = try {
-            getTapToRunScenes(credentials)
-        } catch (e: Exception) {
-            sceneWarning = e.message
-            emptyList()
-        }
+        val irLights = lights.count { it.usesInfraredApi || it.isIrLightDevice }
         return TuyaConnectionTestResult(
             deviceCount = devices.size,
             lightCount = lights.size,
-            sceneCount = scenes.size,
-            sceneWarning = sceneWarning
+            irLightCount = irLights
         )
+    }
+
+    private fun verifyCommandResult(root: JSONObject, endpoint: String) {
+        val rawResult = root.opt("result")
+        when (rawResult) {
+            is Boolean -> {
+                if (!rawResult) {
+                    val code = if (root.has("code")) root.optInt("code") else null
+                    val msg = root.optString("msg").ifBlank { "Tuya rejected command (result=false)" }
+                    throw TuyaApiException(
+                        code = code,
+                        tuyaMessage = msg,
+                        endpoint = endpoint,
+                        message = "Tuya error ${code ?: "?"}: $msg ($endpoint)"
+                    )
+                }
+            }
+            is JSONObject -> {
+                if (rawResult.has("success") && !rawResult.optBoolean("success", true)) {
+                    val code = when {
+                        rawResult.has("code") -> rawResult.optInt("code")
+                        root.has("code") -> root.optInt("code")
+                        else -> null
+                    }
+                    val msg = rawResult.optString("msg")
+                        .ifBlank { root.optString("msg") }
+                        .ifBlank { "Tuya rejected command (result.success=false)" }
+                    throw TuyaApiException(
+                        code = code,
+                        tuyaMessage = msg,
+                        endpoint = endpoint,
+                        message = "Tuya error ${code ?: "?"}: $msg ($endpoint)"
+                    )
+                }
+            }
+        }
     }
 
     private suspend fun executeAuthorizedRequest(
