@@ -43,10 +43,18 @@ class AndroidTvSocketFactory(
     fun connect(host: String, port: Int, timeoutMs: Int = CONNECT_TIMEOUT_MS): SSLSocket {
         val factory = buildFactory()
         val socket = factory.createSocket() as SSLSocket
+        // Restrict strictly to TLS 1.2 (disable TLS 1.3) on both pairing (6467)
+        // and remote (6466) ports: Android TV Remote Service can reject or drop
+        // TLS 1.3 mTLS connections right after handshake (surfacing as immediate
+        // EOF on the first read).
+        socket.enabledProtocols = arrayOf("TLSv1.2")
         socket.connect(java.net.InetSocketAddress(host, port), timeoutMs)
         socket.startHandshake()
         verifyServerCert(socket, host)
-        logI("ATV TLS connected to $host:$port")
+        logI(
+            "ATV TLS connected to $host:$port " +
+                "(protocol=${socket.session.protocol}, localCerts=${socket.session.localCertificates?.size ?: 0})"
+        )
         return socket
     }
 
@@ -77,7 +85,7 @@ class AndroidTvSocketFactory(
     }
 
     private fun buildFactory(): SSLSocketFactory {
-        val ctx = SSLContext.getInstance("TLS")
+        val ctx = SSLContext.getInstance("TLSv1.2")
         ctx.init(arrayOf(buildKeyManager()), arrayOf(trustAll()), SecureRandom())
         return ctx.socketFactory
     }
@@ -111,18 +119,20 @@ class AndroidTvSocketFactory(
 
     // Extending X509ExtendedKeyManager (vs the simpler X509KeyManager)
     // avoids a deprecation noise from the platform on Android 14+ where
-    // the SSLEngine path expects the extended variant.
+    // the SSLEngine path expects the extended variant. Always return ALIAS
+    // unconditionally without filtering by keyType or issuers so Conscrypt
+    // always presents our self-signed client certificate to the TV.
     private class ScreenCastKeyManager(
         private val cert: X509Certificate,
         private val key: PrivateKey,
     ) : X509ExtendedKeyManager() {
-        override fun getClientAliases(keyType: String, issuers: Array<Principal>?): Array<String> = arrayOf(ALIAS)
-        override fun chooseClientAlias(keyTypes: Array<String>, issuers: Array<Principal>?, socket: Socket?): String = ALIAS
-        override fun chooseEngineClientAlias(keyTypes: Array<String>, issuers: Array<Principal>?, engine: javax.net.ssl.SSLEngine?): String = ALIAS
-        override fun getServerAliases(keyType: String, issuers: Array<Principal>?): Array<String> = arrayOf(ALIAS)
-        override fun chooseServerAlias(keyType: String, issuers: Array<Principal>?, socket: Socket?): String = ALIAS
-        override fun getCertificateChain(alias: String): Array<X509Certificate> = arrayOf(cert)
-        override fun getPrivateKey(alias: String): PrivateKey = key
+        override fun getClientAliases(keyType: String?, issuers: Array<Principal>?): Array<String> = arrayOf(ALIAS)
+        override fun chooseClientAlias(keyType: Array<String>?, issuers: Array<Principal>?, socket: Socket?): String = ALIAS
+        override fun chooseEngineClientAlias(keyType: Array<String>?, issuers: Array<Principal>?, engine: javax.net.ssl.SSLEngine?): String = ALIAS
+        override fun getServerAliases(keyType: String?, issuers: Array<Principal>?): Array<String> = arrayOf(ALIAS)
+        override fun chooseServerAlias(keyType: String?, issuers: Array<Principal>?, socket: Socket?): String = ALIAS
+        override fun getCertificateChain(alias: String?): Array<X509Certificate> = arrayOf(cert)
+        override fun getPrivateKey(alias: String?): PrivateKey = key
 
         companion object {
             private const val ALIAS = "screencast-atv"

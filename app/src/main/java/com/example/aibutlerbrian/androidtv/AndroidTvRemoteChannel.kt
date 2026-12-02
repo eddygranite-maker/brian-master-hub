@@ -4,6 +4,7 @@ import com.example.aibutlerbrian.androidtv.logD
 import com.example.aibutlerbrian.androidtv.logE
 import com.example.aibutlerbrian.androidtv.logI
 import com.example.aibutlerbrian.androidtv.logW
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -14,6 +15,8 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
+import java.net.SocketTimeoutException
 import javax.net.ssl.SSLSocket
 
 // mTLS connection to port 6466 (the Android TV remote control channel),
@@ -39,8 +42,15 @@ class AndroidTvRemoteChannel(
     private val _incoming = MutableSharedFlow<RemoteMessage>(extraBufferCapacity = 64)
     val incoming = _incoming.asSharedFlow()
 
+    private val serverConfigure = CompletableDeferred<RemoteMessage.Configure>()
+    private val serverSetActive = CompletableDeferred<RemoteMessage.SetActive>()
+
     @Volatile
     var lastRemoteError: String? = null
+        private set
+
+    @Volatile
+    var closedError: Throwable? = null
         private set
 
     fun connect(onClose: (Throwable?) -> Unit): Job {
@@ -60,6 +70,16 @@ class AndroidTvRemoteChannel(
                     logI("<< remote frame structure:\n${AndroidTvProtoDump.dump(frame)}")
                     val msg = RemoteMessage.decode(frame)
                     when (msg) {
+                        is RemoteMessage.Configure -> {
+                            logD("<< ATV RemoteConfigure code1=${msg.code1} model=${msg.deviceInfo.model}")
+                            serverConfigure.complete(msg)
+                            _incoming.emit(msg)
+                        }
+                        is RemoteMessage.SetActive -> {
+                            logD("<< ATV RemoteSetActive active=${msg.active}")
+                            serverSetActive.complete(msg)
+                            _incoming.emit(msg)
+                        }
                         is RemoteMessage.PingRequest -> {
                             // Canonical schema: ping_request at field 8,
                             // ping_response at field 9. Reply directly
@@ -92,10 +112,23 @@ class AndroidTvRemoteChannel(
                 }
             }.onFailure { e ->
                 logE("ATV remote read loop ended", e)
+                closedError = e
+                serverConfigure.completeExceptionally(e)
+                serverSetActive.completeExceptionally(e)
                 onClose(e)
             }
         }
     }
+
+    // Wait for the TV's initial RemoteConfigure message before writing our
+    // own RemoteConfigure. Android TV Remote v2 servers initiate the port
+    // 6466 handshake immediately after mTLS completes.
+    suspend fun awaitServerConfigure(timeoutMs: Long = HANDSHAKE_TIMEOUT_MS): RemoteMessage.Configure =
+        withTimeoutOrNull(timeoutMs) { serverConfigure.await() }
+            ?: throw SocketTimeoutException("Timed out waiting for TV RemoteConfigure")
+
+    suspend fun awaitServerSetActive(timeoutMs: Long = HANDSHAKE_TIMEOUT_MS): RemoteMessage.SetActive? =
+        withTimeoutOrNull(timeoutMs) { serverSetActive.await() }
 
     // Every TLS write must run on Dispatchers.IO — Conscrypt's
     // SSLOutputStream calls blockGuardOnNetwork() which throws under
@@ -114,6 +147,10 @@ class AndroidTvRemoteChannel(
         scope?.cancel()
         runCatching { socket?.close() }
         socket = null
+    }
+
+    companion object {
+        private const val HANDSHAKE_TIMEOUT_MS = 5_000L
     }
 }
 

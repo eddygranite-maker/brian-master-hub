@@ -49,8 +49,8 @@ object AndroidTvCertFactory {
         // check expiration but a reasonable notAfter avoids surprises on
         // any peer that does.
         val notAfter = Date(now + 5L * 365 * 24 * 60 * 60 * 1000)
-        val serial = BigInteger(64, SecureRandom()).abs()
-        val tag = SecureRandom().nextLong().toString(16).padStart(16, '0').take(8)
+        val serial = BigInteger(63, SecureRandom()).add(BigInteger.ONE)
+        val tag = SecureRandom().nextLong().toULong().toString(16).padStart(16, '0').take(8)
         val name = X500Principal("CN=ScreenCast-$tag,O=ScreenCast,OU=AndroidTvRemote")
 
         val tbs = buildTbs(serial, name, notBefore, notAfter, keyPair.public.encoded)

@@ -70,6 +70,7 @@ class AndroidTvSession(
     private var scope: CoroutineScope? = null
     private val openLock = Mutex()
     @Volatile private var manuallyClosed = false
+    @Volatile private var handshakeInProgress = false
 
     // Cumulative reconnect attempts since the last steady-state connection.
     // The reason this is a session field rather than a parameter threaded
@@ -198,6 +199,7 @@ class AndroidTvSession(
         // identity check (`closingChannel !== channel`) treats THIS channel
         // as current even if its read loop fires immediately after launch.
         channel = ch
+        handshakeInProgress = true
         try {
             logD("attemptConnect: opening TLS to remote port")
             // Pass `ch` through the closure so onTransportClosed can identify
@@ -205,11 +207,19 @@ class AndroidTvSession(
             // teardown of a stale channel above also triggers its onClose,
             // and we must ignore those stale fires.
             readerJob = ch.connect { e -> onTransportClosed(ch, e) }
-            logD("attemptConnect: TLS up, sending RemoteConfigure (code1=622)")
-            // Handshake: Configure carries device info; SetActive turns
-            // the channel "on". The magic constant 622 matches every
-            // open-source sender (tronikos, atvremote-py, Google Home);
-            // its purpose is undocumented but TVs require it.
+            sc.launch { observeIncoming(ch) }
+
+            logD("attemptConnect: TLS up, waiting for TV RemoteConfigure")
+            val tvConfigure = ch.awaitServerConfigure()
+            logD(
+                "attemptConnect: got TV RemoteConfigure " +
+                    "(code1=${tvConfigure.code1}, model=${tvConfigure.deviceInfo.model}); " +
+                    "sending client RemoteConfigure (code1=622)"
+            )
+            // Handshake: TV initiates with RemoteConfigure; reply with our
+            // Configure carrying device info, then wait for TV RemoteSetActive
+            // before sending our SetActive. The magic constant 622 matches
+            // every open-source sender (tronikos, atvremote-py, Google Home).
             ch.send(RemoteMessage.Configure(
                 code1 = 622,
                 deviceInfo = RemoteDeviceInfo(
@@ -221,10 +231,18 @@ class AndroidTvSession(
                     appVersion = "1.0.0",
                 ),
             ))
-            logD("attemptConnect: sending RemoteSetActive (active=622)")
+
+            logD("attemptConnect: waiting for TV RemoteSetActive")
+            val tvSetActive = ch.awaitServerSetActive(SET_ACTIVE_WAIT_MS)
+            if (tvSetActive == null) {
+                logW("attemptConnect: timed out waiting for TV RemoteSetActive; proceeding with client SetActive")
+            }
+            logD("attemptConnect: sending RemoteSetActive (active=622, tvActive=${tvSetActive?.active})")
             ch.send(RemoteMessage.SetActive(active = 622))
 
-            sc.launch { observeIncoming(ch) }
+            handshakeInProgress = false
+            ch.closedError?.let { throw it }
+
             _state.value = AndroidTvState.Active
             logI("ATV session active to ${device.host}")
 
@@ -244,6 +262,7 @@ class AndroidTvSession(
                 }
             }
         } catch (t: Throwable) {
+            handshakeInProgress = false
             logE("attemptConnect failed for ${device.host}:${device.port}", t)
             runCatching { ch.close() }
             if (channel === ch) channel = null
@@ -254,6 +273,10 @@ class AndroidTvSession(
             // attemptConnect-thrown failures (TLS handshake, send errors)
             // count against the same budget as transport closes. Bump and
             // retry from the catch in scheduleReconnect.
+            val remoteErr = ch.lastRemoteError
+            if (remoteErr != null) {
+                throw Throwable("TV $remoteErr (${formatShortError(t)})", t)
+            }
             throw t
         }
     }
@@ -265,6 +288,10 @@ class AndroidTvSession(
         // we actually wanted. Filter by identity.
         if (closingChannel !== channel) {
             logD("transport closed for stale channel; ignoring")
+            return
+        }
+        if (handshakeInProgress) {
+            logD("transport closed during active handshake; attemptConnect will handle reconnect")
             return
         }
         if (manuallyClosed) {
@@ -582,6 +609,7 @@ class AndroidTvSession(
 
     companion object {
         private const val MAX_RECONNECT_ATTEMPTS = 6
+        private const val SET_ACTIVE_WAIT_MS = 3_000L
         // After this long in Active state, treat the connection as stable
         // and zero the consecutiveFailures counter. Picked larger than the
         // observed "TV rejects right after handshake" window (~50 ms per
