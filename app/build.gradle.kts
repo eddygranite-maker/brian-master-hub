@@ -52,8 +52,6 @@ dependencies {
     implementation(libs.androidx.compose.ui.tooling.preview)
     implementation(libs.androidx.core.ktx)
     implementation(libs.androidx.lifecycle.runtime.ktx)
-    implementation("com.google.android.gms:play-services-home:17.1.0")
-    implementation("com.google.android.gms:play-services-home-types:17.1.0")
     implementation("com.google.android.gms:play-services-cast-framework:22.3.1")
     implementation("com.k2fsa:sherpa-onnx:1.13.8@aar")
     implementation("com.squareup.okhttp3:okhttp:4.12.0")
