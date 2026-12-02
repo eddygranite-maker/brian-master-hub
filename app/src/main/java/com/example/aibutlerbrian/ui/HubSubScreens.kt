@@ -1,10 +1,8 @@
 package com.example.aibutlerbrian.ui
 
 import android.Manifest
-import android.content.Context
 import android.content.pm.PackageManager
-import android.media.AudioManager
-import android.view.KeyEvent
+import android.widget.Toast
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.BorderStroke
@@ -37,11 +35,13 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -55,6 +55,9 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.core.content.ContextCompat
+import com.example.aibutlerbrian.androidtv.AndroidTvKey
+import com.example.aibutlerbrian.androidtv.AndroidTvState
+import kotlinx.coroutines.launch
 import java.time.LocalDate
 
 // ---- Shared Sub-Screen Shell ----
@@ -204,6 +207,7 @@ private fun SectionCard(
 @Composable
 internal fun EntertainmentScreen(
     onOpenTv: () -> Unit,
+    onOpenStreaming: () -> Unit,
     onOpenMusic: () -> Unit,
     onOpenWatchlist: () -> Unit,
     onOpenLighting: () -> Unit,
@@ -212,7 +216,7 @@ internal fun EntertainmentScreen(
 ) {
     SubScreenScaffold(
         title = "Entertainment",
-        subtitle = "TV, music, watchlist & lighting",
+        subtitle = "TV, streaming, music, watchlist & lighting",
         onBack = onBack,
         modifier = modifier
     ) {
@@ -220,15 +224,23 @@ internal fun EntertainmentScreen(
             OptionCard(
                 badge = "📺",
                 title = "TV",
-                subtitle = "Wi-Fi Android TV remote control",
+                subtitle = "Compact Wi-Fi Android TV remote",
                 onClick = onOpenTv
+            )
+        }
+        item {
+            OptionCard(
+                badge = "▶",
+                title = "Streaming",
+                subtitle = "Launch Netflix, YouTube, Disney+ & more on TV",
+                onClick = onOpenStreaming
             )
         }
         item {
             OptionCard(
                 badge = "♫",
                 title = "Music",
-                subtitle = "YouTube Music & playback controls",
+                subtitle = "YouTube & YouTube Music on TCL TV",
                 onClick = onOpenMusic
             )
         }
@@ -251,113 +263,220 @@ internal fun EntertainmentScreen(
     }
 }
 
+private data class TvStreamingApp(
+    val badge: String,
+    val label: String,
+    val uri: String,
+    val accent: Color
+)
+
+private val tvStreamingApps = listOf(
+    TvStreamingApp("N", "Netflix", "https://www.netflix.com/", Color(0xFF8E1B1B)),
+    TvStreamingApp("▶", "YouTube", "https://www.youtube.com", Color(0xFFA31D1D)),
+    TvStreamingApp("P+", "Paramount+", "https://www.paramountplus.com/", Color(0xFF19457A)),
+    TvStreamingApp("P", "Prime Video", "https://www.primevideo.com/", Color(0xFF1A5E7A)),
+    TvStreamingApp("D+", "Disney+", "https://www.disneyplus.com/", Color(0xFF1B3A70)),
+    TvStreamingApp("ITV", "ITVX", "https://www.itv.com/", Color(0xFF2E5C3B)),
+    TvStreamingApp("BBC", "BBC iPlayer", "https://www.bbc.co.uk/iplayer", Color(0xFF8C2152))
+)
+
 @Composable
-internal fun MusicControlScreen(
+private fun TvConnectionStatusBanner(
+    onOpenTvRemote: () -> Unit,
+    statusText: String
+) {
+    val context = LocalContext.current
+    val remote = remember { TvRemoteManager.activeRemoteOrDefault(context) }
+    val state by (remote?.state?.collectAsState()
+        ?: remember { mutableStateOf<AndroidTvState>(AndroidTvState.Idle) })
+    val host = remote?.device?.host ?: DEFAULT_LIVING_ROOM_IP
+
+    val dotColor = when (state) {
+        is AndroidTvState.Active -> Color(0xFF4CAF50)
+        is AndroidTvState.Connecting,
+        is AndroidTvState.Reconnecting -> Color(0xFFFFB74D)
+        is AndroidTvState.Error,
+        is AndroidTvState.Idle -> Color(0xFFE24C4B)
+    }
+    val stateLabel = when (val st = state) {
+        is AndroidTvState.Active -> "Connected to $host"
+        is AndroidTvState.Connecting -> "Connecting to $host…"
+        is AndroidTvState.Reconnecting -> "Reconnecting to $host (${st.attempt})…"
+        is AndroidTvState.Error -> "TV error: ${st.message}"
+        is AndroidTvState.Idle -> if (remote?.isPaired == true) {
+            "Ready — will auto-connect to $host"
+        } else {
+            "Not paired with $host yet"
+        }
+    }
+
+    SectionCard(title = "TCL TV status") {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(10.dp)
+        ) {
+            Box(
+                modifier = Modifier
+                    .size(10.dp)
+                    .clip(CircleShape)
+                    .background(dotColor)
+            )
+            Text(
+                text = stateLabel,
+                modifier = Modifier.weight(1f),
+                style = MaterialTheme.typography.bodyMedium,
+                fontWeight = FontWeight.Medium
+            )
+            TextButton(onClick = onOpenTvRemote) {
+                Text("Remote")
+            }
+        }
+        if (statusText.isNotBlank()) {
+            Text(
+                text = statusText,
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant
+            )
+        }
+    }
+}
+
+@Composable
+internal fun StreamingTvScreen(
+    onOpenTvRemote: () -> Unit,
     onBack: () -> Unit,
     modifier: Modifier = Modifier
 ) {
     val context = LocalContext.current
-    var statusText by remember { mutableStateOf("Launch YouTube Music or control current playback.") }
-
-    fun sendMediaKey(keyCode: Int, label: String) {
-        val audioManager = context.getSystemService(Context.AUDIO_SERVICE) as? AudioManager
-        if (audioManager != null) {
-            audioManager.dispatchMediaKeyEvent(KeyEvent(KeyEvent.ACTION_DOWN, keyCode))
-            audioManager.dispatchMediaKeyEvent(KeyEvent(KeyEvent.ACTION_UP, keyCode))
-            statusText = "Sent $label command."
-        }
-    }
-
-    fun adjustVolume(direction: Int, label: String) {
-        val audioManager = context.getSystemService(Context.AUDIO_SERVICE) as? AudioManager
-        audioManager?.adjustStreamVolume(
-            AudioManager.STREAM_MUSIC,
-            direction,
-            AudioManager.FLAG_SHOW_UI
-        )
-        statusText = label
+    val scope = rememberCoroutineScope()
+    var statusText by remember {
+        mutableStateOf("Tap any app below to launch it directly on your TCL TV.")
     }
 
     SubScreenScaffold(
-        title = "Music",
-        subtitle = "YouTube Music & media controls",
+        title = "Streaming",
+        subtitle = "Launch apps directly on your TCL TV",
         onBack = onBack,
         modifier = modifier
     ) {
         item {
-            SectionCard(title = "Music apps") {
-                Button(
-                    onClick = {
-                        launchAppByPackage(
-                            context = context,
-                            packageName = "com.google.android.apps.youtube.music",
-                            label = "YouTube Music",
-                            fallbackUrl = "https://music.youtube.com/"
-                        )
-                    },
-                    modifier = Modifier.fillMaxWidth(),
-                    shape = RoundedCornerShape(14.dp)
-                ) {
-                    Text("Open YouTube Music")
-                }
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(10.dp)
-                ) {
-                    OutlinedButton(
-                        onClick = {
-                            launchAppByPackage(
-                                context = context,
-                                packageName = "com.spotify.music",
-                                label = "Spotify",
-                                fallbackUrl = "https://open.spotify.com/"
-                            )
-                        },
-                        modifier = Modifier.weight(1f),
-                        shape = RoundedCornerShape(12.dp)
-                    ) {
-                        Text("Spotify")
-                    }
-                    OutlinedButton(
-                        onClick = {
-                            launchAppByPackage(
-                                context = context,
-                                packageName = "com.amazon.mp3",
-                                label = "Amazon Music",
-                                fallbackUrl = "https://music.amazon.co.uk/"
-                            )
-                        },
-                        modifier = Modifier.weight(1f),
-                        shape = RoundedCornerShape(12.dp)
-                    ) {
-                        Text("Amazon Music")
+            TvConnectionStatusBanner(
+                onOpenTvRemote = onOpenTvRemote,
+                statusText = statusText
+            )
+        }
+
+        items(tvStreamingApps.size) { index ->
+            val app = tvStreamingApps[index]
+            OptionCard(
+                badge = app.badge,
+                title = app.label,
+                subtitle = "Launch ${app.label} on TV",
+                accentColor = app.accent,
+                onClick = {
+                    scope.launch {
+                        statusText = "Launching ${app.label} on TV…"
+                        val result = TvRemoteManager.launchOnTv(context, app.uri, app.label)
+                        statusText = result.getOrElse { it.message ?: "Could not launch ${app.label}." }
+                        result.onFailure {
+                            Toast.makeText(context, statusText, Toast.LENGTH_LONG).show()
+                        }
                     }
                 }
+            )
+        }
+    }
+}
+
+@Composable
+internal fun MusicControlScreen(
+    onOpenTvRemote: () -> Unit,
+    onBack: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    val context = LocalContext.current
+    val scope = rememberCoroutineScope()
+    var statusText by remember {
+        mutableStateOf("Launches on your TCL TV (auto-connects to $DEFAULT_LIVING_ROOM_IP if needed).")
+    }
+
+    fun launchMusicAppOnTv(uri: String, label: String) {
+        scope.launch {
+            statusText = "Launching $label on TCL TV…"
+            val result = TvRemoteManager.launchOnTv(context, uri, label)
+            statusText = result.getOrElse { it.message ?: "Could not launch $label on TV." }
+            result.onFailure {
+                Toast.makeText(context, statusText, Toast.LENGTH_LONG).show()
             }
+        }
+    }
+
+    fun sendTvMediaKey(key: AndroidTvKey, label: String) {
+        scope.launch {
+            val result = TvRemoteManager.sendKeyOnTv(context, key, label)
+            statusText = result.getOrElse { it.message ?: "TV not connected." }
+            result.onFailure {
+                Toast.makeText(context, statusText, Toast.LENGTH_SHORT).show()
+            }
+        }
+    }
+
+    SubScreenScaffold(
+        title = "Music",
+        subtitle = "YouTube & YouTube Music on TCL TV",
+        onBack = onBack,
+        modifier = modifier
+    ) {
+        item {
+            TvConnectionStatusBanner(
+                onOpenTvRemote = onOpenTvRemote,
+                statusText = statusText
+            )
         }
 
         item {
-            SectionCard(title = "Media controls") {
+            OptionCard(
+                badge = "▶",
+                title = "YouTube",
+                subtitle = "Launch YouTube on TCL TV (https://www.youtube.com)",
+                accentColor = Color(0xFFA31D1D),
+                onClick = { launchMusicAppOnTv("https://www.youtube.com", "YouTube") }
+            )
+        }
+
+        item {
+            OptionCard(
+                badge = "♫",
+                title = "YouTube Music",
+                subtitle = "Launch YouTube Music on TCL TV (https://music.youtube.com)",
+                accentColor = Color(0xFF8C1D40),
+                onClick = { launchMusicAppOnTv("https://music.youtube.com", "YouTube Music") }
+            )
+        }
+
+        item {
+            SectionCard(title = "TV playback controls") {
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.spacedBy(10.dp)
                 ) {
                     OutlinedButton(
-                        onClick = { sendMediaKey(KeyEvent.KEYCODE_MEDIA_PREVIOUS, "Previous") },
+                        onClick = { sendTvMediaKey(AndroidTvKey.MediaPrevious, "Previous") },
                         modifier = Modifier.weight(1f),
                         shape = RoundedCornerShape(12.dp)
                     ) {
                         Text("⏮ Prev")
                     }
                     Button(
-                        onClick = { sendMediaKey(KeyEvent.KEYCODE_MEDIA_PLAY_PAUSE, "Play / Pause") },
+                        onClick = { sendTvMediaKey(AndroidTvKey.MediaPlayPause, "Play / Pause") },
                         modifier = Modifier.weight(1.2f),
                         shape = RoundedCornerShape(12.dp)
                     ) {
                         Text("⏯ Play")
                     }
                     OutlinedButton(
-                        onClick = { sendMediaKey(KeyEvent.KEYCODE_MEDIA_NEXT, "Next") },
+                        onClick = { sendTvMediaKey(AndroidTvKey.MediaNext, "Next") },
                         modifier = Modifier.weight(1f),
                         shape = RoundedCornerShape(12.dp)
                     ) {
@@ -369,25 +488,27 @@ internal fun MusicControlScreen(
                     horizontalArrangement = Arrangement.spacedBy(10.dp)
                 ) {
                     OutlinedButton(
-                        onClick = { adjustVolume(AudioManager.ADJUST_LOWER, "Volume lowered.") },
+                        onClick = { sendTvMediaKey(AndroidTvKey.VolumeDown, "Volume Down") },
                         modifier = Modifier.weight(1f),
                         shape = RoundedCornerShape(12.dp)
                     ) {
                         Text("Vol −")
                     }
                     OutlinedButton(
-                        onClick = { adjustVolume(AudioManager.ADJUST_RAISE, "Volume raised.") },
+                        onClick = { sendTvMediaKey(AndroidTvKey.Mute, "Mute") },
+                        modifier = Modifier.weight(1f),
+                        shape = RoundedCornerShape(12.dp)
+                    ) {
+                        Text("Mute")
+                    }
+                    OutlinedButton(
+                        onClick = { sendTvMediaKey(AndroidTvKey.VolumeUp, "Volume Up") },
                         modifier = Modifier.weight(1f),
                         shape = RoundedCornerShape(12.dp)
                     ) {
                         Text("Vol +")
                     }
                 }
-                Text(
-                    text = statusText,
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                )
             }
         }
     }

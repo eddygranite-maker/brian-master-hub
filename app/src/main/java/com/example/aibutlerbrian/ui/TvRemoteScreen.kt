@@ -1,38 +1,41 @@
 package com.example.aibutlerbrian.ui
 
-import android.content.Context
 import android.widget.Toast
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
-import androidx.compose.foundation.layout.aspectRatio
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
-import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.pager.HorizontalPager
+import androidx.compose.foundation.pager.rememberPagerState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
-import androidx.compose.material3.Card
-import androidx.compose.material3.CardDefaults
+import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
+import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
@@ -53,81 +56,29 @@ import androidx.compose.ui.semantics.role
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import com.example.aibutlerbrian.androidtv.AndroidTvDevice
 import com.example.aibutlerbrian.androidtv.AndroidTvKey
-import com.example.aibutlerbrian.androidtv.AndroidTvRemote
 import com.example.aibutlerbrian.androidtv.AndroidTvState
-import com.example.aibutlerbrian.tv.RemoteCommand
 import com.example.aibutlerbrian.tv.TvRoom
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.launch
 
-private const val TV_PREFS_NAME = "brian_tv_remote"
-private const val DEFAULT_LIVING_ROOM_IP = "192.168.0.234"
+private val RemoteBodyTop = Color(0xFF202724)
+private val RemoteBodyBottom = Color(0xFF0E1311)
+private val RemoteButtonBg = Color(0xFF2B3430)
+private val RemoteButtonElevated = Color(0xFF39443F)
+private val RemoteTextPrimary = Color(0xFFF3F6F4)
+private val RemoteTextMuted = Color(0xFFA7B5AD)
+private val RemoteAccent = Color(0xFFD8B76B)
+private val RemotePowerRed = Color(0xFFE24C4B)
+private val StatusGreen = Color(0xFF4CAF50)
+private val StatusAmber = Color(0xFFFFB74D)
+private val StatusRed = Color(0xFFE24C4B)
 
-private val RemoteBodyTop = Color(0xFF25282D)
-private val RemoteBodyBottom = Color(0xFF0D0F12)
-private val RemoteButton = Color(0xFF34383F)
-private val RemoteButtonPressed = Color(0xFF4B515B)
-private val RemoteText = Color(0xFFF4F4F4)
-private val RemoteMutedText = Color(0xFFAEB4BE)
-private val RemoteAccent = Color(0xFFD8B35C)
-private val RemotePower = Color(0xFFE24C4B)
-private val RemoteConnectedDot = Color(0xFF4CAF50)
-private val RemotePendingDot = Color(0xFFFFB74D)
-
-private fun loadRoomHost(context: Context, room: TvRoom): String {
-    val prefs = context.getSharedPreferences(TV_PREFS_NAME, Context.MODE_PRIVATE)
-    val defaultIp = if (room == TvRoom.LIVING_ROOM) DEFAULT_LIVING_ROOM_IP else ""
-    return prefs.getString(hostPreferenceKey(room), defaultIp)?.trim().orEmpty()
-}
-
-private fun saveRoomHost(context: Context, room: TvRoom, host: String) {
-    context.getSharedPreferences(TV_PREFS_NAME, Context.MODE_PRIVATE)
-        .edit()
-        .putString(hostPreferenceKey(room), host.trim())
-        .apply()
-}
-
-private fun hostPreferenceKey(room: TvRoom): String = "${room.name.lowercase()}_tv_ip"
-
-private fun RemoteCommand.toAppLaunchUri(): String? = when (this) {
-    RemoteCommand.NETFLIX -> "https://www.netflix.com/"
-    RemoteCommand.PRIME_VIDEO -> "https://www.primevideo.com/"
-    RemoteCommand.YOUTUBE -> "https://www.youtube.com/"
-    RemoteCommand.BBC_IPLAYER -> "https://www.bbc.co.uk/iplayer"
-    RemoteCommand.PARAMOUNT_PLUS -> "https://www.paramountplus.com/"
-    else -> null
-}
-
-private fun RemoteCommand.toAndroidTvKey(): AndroidTvKey? = when (this) {
-    RemoteCommand.POWER -> AndroidTvKey.TvPower
-    RemoteCommand.INPUT -> AndroidTvKey.TvInput
-    RemoteCommand.UP -> AndroidTvKey.DPadUp
-    RemoteCommand.DOWN -> AndroidTvKey.DPadDown
-    RemoteCommand.LEFT -> AndroidTvKey.DPadLeft
-    RemoteCommand.RIGHT -> AndroidTvKey.DPadRight
-    RemoteCommand.OK -> AndroidTvKey.DPadCenter
-    RemoteCommand.BACK -> AndroidTvKey.Back
-    RemoteCommand.HOME -> AndroidTvKey.Home
-    RemoteCommand.MENU -> AndroidTvKey.Menu
-    RemoteCommand.VOLUME_UP -> AndroidTvKey.VolumeUp
-    RemoteCommand.VOLUME_DOWN -> AndroidTvKey.VolumeDown
-    RemoteCommand.MUTE -> AndroidTvKey.Mute
-    RemoteCommand.CHANNEL_UP -> AndroidTvKey.ChannelUp
-    RemoteCommand.CHANNEL_DOWN -> AndroidTvKey.ChannelDown
-    RemoteCommand.PLAY_PAUSE -> AndroidTvKey.MediaPlayPause
-    RemoteCommand.REWIND -> AndroidTvKey.MediaRewind
-    RemoteCommand.FAST_FORWARD -> AndroidTvKey.MediaFastForward
-    RemoteCommand.NETFLIX,
-    RemoteCommand.PRIME_VIDEO,
-    RemoteCommand.YOUTUBE,
-    RemoteCommand.BBC_IPLAYER,
-    RemoteCommand.PARAMOUNT_PLUS -> null
-}
-
+@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun TvRemoteScreen(
     modifier: Modifier = Modifier,
@@ -135,52 +86,73 @@ fun TvRemoteScreen(
 ) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
-    var selectedRoom by rememberSaveable { mutableStateOf(TvRoom.LIVING_ROOM) }
+
+    var selectedRoom by rememberSaveable { mutableStateOf(loadSelectedTvRoom(context)) }
     var savedHost by remember(selectedRoom) {
         mutableStateOf(loadRoomHost(context, selectedRoom))
     }
     var hostInput by remember(selectedRoom, savedHost) {
         mutableStateOf(savedHost)
     }
+    var pairingRevision by remember { mutableIntStateOf(0) }
     var statusMessage by remember(selectedRoom) {
         mutableStateOf(
-            if (savedHost.isBlank()) {
-                "Enter your ${selectedRoom.displayName} TV IP address below to pair over Wi-Fi."
-            } else {
-                "Tap Pair TV or Connect TV below to control ${selectedRoom.displayName}."
-            }
+            if (savedHost.isBlank()) "Tap ⚙ to enter TV IP and pair."
+            else "Tap ⚙ for Wi-Fi TV settings."
         )
     }
-    var pairingRevision by remember { mutableIntStateOf(0) }
+
+    var showSettingsSheet by remember { mutableStateOf(false) }
+    var showKeyboardDialog by remember { mutableStateOf(false) }
+    var keyboardText by remember { mutableStateOf("") }
     var pairingRequest by remember { mutableStateOf<CompletableDeferred<String?>?>(null) }
     var pairingCode by remember { mutableStateOf("") }
 
-    val remote = remember(selectedRoom, savedHost) {
-        if (savedHost.isBlank()) {
-            null
-        } else {
-            AndroidTvRemote(
-                context = context.applicationContext,
-                device = AndroidTvDevice(
-                    name = selectedRoom.displayName,
-                    host = savedHost
-                )
-            )
-        }
-    }
-
-    DisposableEffect(remote) {
-        onDispose {
-            pairingRequest?.complete(null)
-            pairingRequest = null
-            remote?.disconnect()
-        }
+    val remote = remember(selectedRoom, savedHost, pairingRevision) {
+        TvRemoteManager.getOrCreateRemote(context, selectedRoom, savedHost)
     }
 
     val connectionState by (remote?.state?.collectAsState()
         ?: remember { mutableStateOf<AndroidTvState>(AndroidTvState.Idle) })
     val isConnected = connectionState is AndroidTvState.Active
     val isPaired = remember(remote, pairingRevision) { remote?.isPaired == true }
+
+    // Auto-connect seamlessly when entering the remote if already paired and idle.
+    LaunchedEffect(remote, isPaired) {
+        val activeRemote = remote ?: return@LaunchedEffect
+        if (activeRemote.isPaired && activeRemote.state.value is AndroidTvState.Idle) {
+            activeRemote.connect()
+        }
+    }
+
+    val pagerState = rememberPagerState(initialPage = 0, pageCount = { 2 })
+
+    fun sendTvKey(key: AndroidTvKey, label: String) {
+        val activeRemote = remote
+        if (activeRemote == null) {
+            showSettingsSheet = true
+            Toast.makeText(context, "Configure TV IP in Settings (⚙) first.", Toast.LENGTH_SHORT).show()
+            return
+        }
+        if (!isConnected) {
+            scope.launch {
+                if (activeRemote.isPaired) {
+                    statusMessage = "Connecting to $savedHost…"
+                    val result = TvRemoteManager.sendKeyOnTv(context, key, label)
+                    result.onFailure {
+                        Toast.makeText(context, it.message ?: "TV not connected", Toast.LENGTH_SHORT).show()
+                    }
+                } else {
+                    showSettingsSheet = true
+                    Toast.makeText(context, "Pair with $savedHost in Settings (⚙) first.", Toast.LENGTH_SHORT).show()
+                }
+            }
+            return
+        }
+        scope.launch {
+            activeRemote.sendKey(key)
+        }
+    }
 
     fun startPairOrConnect() {
         val cleaned = hostInput.trim()
@@ -201,7 +173,7 @@ fun TvRemoteScreen(
                 statusMessage = "Connecting to ${selectedRoom.displayName} ($savedHost)…"
                 activeRemote.connect()
             } else {
-                statusMessage = "Starting Wi-Fi pairing with $savedHost — look at your TV screen."
+                statusMessage = "Starting pairing with $savedHost — check your TV screen."
                 val result = activeRemote.pair {
                     val deferred = CompletableDeferred<String?>()
                     pairingCode = ""
@@ -213,51 +185,550 @@ fun TvRemoteScreen(
                     statusMessage = "Paired with ${selectedRoom.displayName}. Connecting…"
                     activeRemote.connect()
                 } else {
-                    statusMessage = "Pairing did not finish: ${
-                        result.exceptionOrNull()?.message ?: "cancelled"
-                    }"
+                    statusMessage = "Pairing failed: ${result.exceptionOrNull()?.message ?: "cancelled"}"
                 }
             }
         }
     }
 
-    fun send(command: RemoteCommand) {
-        val activeRemote = remote
-        if (activeRemote == null) {
-            statusMessage = "Enter the ${selectedRoom.displayName} TV IP address below first."
-            Toast.makeText(context, statusMessage, Toast.LENGTH_SHORT).show()
-            return
+    // ---- Main Compact Non-Scrolling Single-Screen Remote ----
+    Column(
+        modifier = modifier
+            .fillMaxSize()
+            .background(
+                Brush.verticalGradient(
+                    colors = listOf(RemoteBodyTop, RemoteBodyBottom)
+                )
+            )
+            .padding(horizontal = 16.dp, vertical = 10.dp),
+        verticalArrangement = Arrangement.spacedBy(10.dp)
+    ) {
+        // 1. Top bar: Settings gear (left) | TV name + live green/red status dot (center) | Red Power (right)
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.SpaceBetween
+        ) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                CircularIconButton(
+                    symbol = "⚙",
+                    contentDesc = "TV Settings",
+                    containerColor = RemoteButtonBg,
+                    size = 44.dp,
+                    onClick = { showSettingsSheet = true }
+                )
+                CircularIconButton(
+                    symbol = "←",
+                    contentDesc = "Back",
+                    containerColor = RemoteButtonBg,
+                    size = 40.dp,
+                    onClick = onBack
+                )
+            }
+
+            // Center TV name + live status dot (tappable to open Settings sheet)
+            val statusDotColor = when (connectionState) {
+                is AndroidTvState.Active -> StatusGreen
+                is AndroidTvState.Connecting,
+                is AndroidTvState.Reconnecting -> StatusAmber
+                is AndroidTvState.Error,
+                is AndroidTvState.Idle -> StatusRed
+            }
+            val statusSubtext = when (val st = connectionState) {
+                is AndroidTvState.Active -> "Connected"
+                is AndroidTvState.Connecting -> "Connecting…"
+                is AndroidTvState.Reconnecting -> "Reconnecting (${st.attempt})…"
+                is AndroidTvState.Error -> "Error"
+                is AndroidTvState.Idle -> if (isPaired) "Disconnected" else "Not paired"
+            }
+
+            Surface(
+                onClick = { showSettingsSheet = true },
+                shape = RoundedCornerShape(999.dp),
+                color = RemoteButtonBg.copy(alpha = 0.75f),
+                border = BorderStroke(1.dp, Color.White.copy(alpha = 0.08f))
+            ) {
+                Row(
+                    modifier = Modifier.padding(horizontal = 14.dp, vertical = 7.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .size(10.dp)
+                            .clip(CircleShape)
+                            .background(statusDotColor)
+                    )
+                    Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                        Text(
+                            text = selectedRoom.displayName,
+                            color = RemoteTextPrimary,
+                            style = MaterialTheme.typography.titleSmall,
+                            fontWeight = FontWeight.SemiBold,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                        Text(
+                            text = statusSubtext,
+                            color = RemoteTextMuted,
+                            fontSize = 10.sp,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
+                }
+            }
+
+            CircularIconButton(
+                symbol = "⏻",
+                contentDesc = "Power",
+                containerColor = RemotePowerRed,
+                size = 46.dp,
+                onClick = { sendTvKey(AndroidTvKey.TvPower, "Power") }
+            )
         }
-        if (!isConnected) {
-            statusMessage = "Connect to ${selectedRoom.displayName} ($savedHost) first."
-            Toast.makeText(context, statusMessage, Toast.LENGTH_SHORT).show()
-            return
+
+        // 2. Media row: 5 circular buttons — Previous, Rewind, Play/Pause, Fast Forward, Next
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            CircularIconButton(
+                symbol = "⏮",
+                contentDesc = "Previous",
+                size = 48.dp,
+                onClick = { sendTvKey(AndroidTvKey.MediaPrevious, "Previous") }
+            )
+            CircularIconButton(
+                symbol = "⏪",
+                contentDesc = "Rewind",
+                size = 48.dp,
+                onClick = { sendTvKey(AndroidTvKey.MediaRewind, "Rewind") }
+            )
+            CircularIconButton(
+                symbol = "⏯",
+                contentDesc = "Play or Pause",
+                containerColor = RemoteButtonElevated,
+                size = 52.dp,
+                onClick = { sendTvKey(AndroidTvKey.MediaPlayPause, "Play/Pause") }
+            )
+            CircularIconButton(
+                symbol = "⏩",
+                contentDesc = "Fast Forward",
+                size = 48.dp,
+                onClick = { sendTvKey(AndroidTvKey.MediaFastForward, "Fast Forward") }
+            )
+            CircularIconButton(
+                symbol = "⏭",
+                contentDesc = "Next",
+                size = 48.dp,
+                onClick = { sendTvKey(AndroidTvKey.MediaNext, "Next") }
+            )
         }
-        scope.launch {
-            val launchUri = command.toAppLaunchUri()
-            if (launchUri != null) {
-                activeRemote.launchApp(launchUri)
-                statusMessage = "Launching ${command.displayName} on ${selectedRoom.displayName}."
-            } else {
-                val key = command.toAndroidTvKey() ?: return@launch
-                activeRemote.sendKey(key)
-                statusMessage = "Sent ${command.displayName} to ${selectedRoom.displayName}."
+
+        // 3. Center area: HorizontalPager with 2 pages (D-Pad & 3x4 Number Pad) + dot indicators
+        Column(
+            modifier = Modifier
+                .weight(1f)
+                .fillMaxWidth(),
+            horizontalAlignment = Alignment.CenterHorizontally,
+            verticalArrangement = Arrangement.Center
+        ) {
+            HorizontalPager(
+                state = pagerState,
+                modifier = Modifier
+                    .weight(1f)
+                    .fillMaxWidth()
+            ) { page ->
+                if (page == 0) {
+                    CircularDPadPage(
+                        onUp = { sendTvKey(AndroidTvKey.DPadUp, "Up") },
+                        onDown = { sendTvKey(AndroidTvKey.DPadDown, "Down") },
+                        onLeft = { sendTvKey(AndroidTvKey.DPadLeft, "Left") },
+                        onRight = { sendTvKey(AndroidTvKey.DPadRight, "Right") },
+                        onOk = { sendTvKey(AndroidTvKey.DPadCenter, "OK") }
+                    )
+                } else {
+                    NumberPadPage(
+                        onKey = { key, label -> sendTvKey(key, label) }
+                    )
+                }
+            }
+
+            Spacer(modifier = Modifier.height(6.dp))
+
+            // Page dot indicators
+            Row(
+                horizontalArrangement = Arrangement.spacedBy(10.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                repeat(2) { index ->
+                    val selected = pagerState.currentPage == index
+                    Box(
+                        modifier = Modifier
+                            .size(if (selected) 10.dp else 7.dp)
+                            .clip(CircleShape)
+                            .background(
+                                if (selected) RemoteAccent else RemoteTextMuted.copy(alpha = 0.35f)
+                            )
+                            .clickable {
+                                scope.launch { pagerState.animateScrollToPage(index) }
+                            }
+                    )
+                }
+            }
+        }
+
+        // 4. Bottom cluster: Left VOL pill | Center 2x3 circular grid | Right CH pill
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .height(152.dp),
+            horizontalArrangement = Arrangement.spacedBy(12.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            // Left vertical pill: VOL (+ / -)
+            VerticalRockerPill(
+                label = "VOL",
+                topSymbol = "+",
+                bottomSymbol = "−",
+                topContentDesc = "Volume Up",
+                bottomContentDesc = "Volume Down",
+                onTopClick = { sendTvKey(AndroidTvKey.VolumeUp, "Volume Up") },
+                onBottomClick = { sendTvKey(AndroidTvKey.VolumeDown, "Volume Down") }
+            )
+
+            // Center 2x3 grid of circular buttons
+            Column(
+                modifier = Modifier
+                    .weight(1f)
+                    .fillMaxHeight(),
+                verticalArrangement = Arrangement.SpaceEvenly
+            ) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceEvenly,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    LabeledCircularButton(
+                        symbol = "⌨",
+                        label = "Keys",
+                        onClick = {
+                            val activeRemote = remote
+                            if (activeRemote == null || !isConnected) {
+                                Toast.makeText(
+                                    context,
+                                    "Connect to your TV first to send text.",
+                                    Toast.LENGTH_SHORT
+                                ).show()
+                                return@LabeledCircularButton
+                            }
+                            activeRemote.openImePrompt()
+                            keyboardText = activeRemote.imePrompt.value?.value.orEmpty()
+                            showKeyboardDialog = true
+                        }
+                    )
+                    LabeledCircularButton(
+                        symbol = "⌂",
+                        label = "Home",
+                        onClick = { sendTvKey(AndroidTvKey.Home, "Home") }
+                    )
+                    LabeledCircularButton(
+                        symbol = if (pagerState.currentPage == 0) "123" else "✛",
+                        label = if (pagerState.currentPage == 0) "Pad" else "D-Pad",
+                        highlighted = pagerState.currentPage == 1,
+                        onClick = {
+                            scope.launch {
+                                val next = if (pagerState.currentPage == 0) 1 else 0
+                                pagerState.animateScrollToPage(next)
+                            }
+                        }
+                    )
+                }
+
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceEvenly,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    LabeledCircularButton(
+                        symbol = "🔇",
+                        label = "Mute",
+                        onClick = { sendTvKey(AndroidTvKey.Mute, "Mute") }
+                    )
+                    LabeledCircularButton(
+                        symbol = "🎙",
+                        label = "Mic",
+                        onClick = { sendTvKey(AndroidTvKey.Search, "Voice Search") }
+                    )
+                    LabeledCircularButton(
+                        symbol = "↩",
+                        label = "Back",
+                        onClick = { sendTvKey(AndroidTvKey.Back, "Back") }
+                    )
+                }
+            }
+
+            // Right vertical pill: CH (^ / v)
+            VerticalRockerPill(
+                label = "CH",
+                topSymbol = "▲",
+                bottomSymbol = "▼",
+                topContentDesc = "Channel Up",
+                bottomContentDesc = "Channel Down",
+                onTopClick = { sendTvKey(AndroidTvKey.ChannelUp, "Channel Up") },
+                onBottomClick = { sendTvKey(AndroidTvKey.ChannelDown, "Channel Down") }
+            )
+        }
+    }
+
+    // ---- Keyboard Text Input Dialog (sends text to TV via sendImeText) ----
+    if (showKeyboardDialog) {
+        AlertDialog(
+            onDismissRequest = {
+                showKeyboardDialog = false
+                remote?.closeImePrompt()
+            },
+            title = { Text("Type on TV") },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text(
+                        text = "Focus a search or text box on your TV, then type below.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                    OutlinedTextField(
+                        value = keyboardText,
+                        onValueChange = { updated ->
+                            keyboardText = updated
+                            scope.launch {
+                                remote?.sendImeText(updated)
+                            }
+                        },
+                        modifier = Modifier.fillMaxWidth(),
+                        label = { Text("TV text") },
+                        singleLine = true
+                    )
+                }
+            },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        scope.launch {
+                            remote?.sendImeText(keyboardText)
+                            remote?.sendImeEnter()
+                        }
+                        showKeyboardDialog = false
+                        remote?.closeImePrompt()
+                    }
+                ) {
+                    Text("Send & Enter")
+                }
+            },
+            dismissButton = {
+                Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                    TextButton(
+                        onClick = {
+                            scope.launch { remote?.sendImeText(keyboardText) }
+                        }
+                    ) {
+                        Text("Send")
+                    }
+                    TextButton(
+                        onClick = {
+                            showKeyboardDialog = false
+                            remote?.closeImePrompt()
+                        }
+                    ) {
+                        Text("Close")
+                    }
+                }
+            }
+        )
+    }
+
+    // ---- Wi-Fi TV Settings Bottom Sheet ----
+    if (showSettingsSheet) {
+        val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+        val stateSummary = when (val st = connectionState) {
+            is AndroidTvState.Active -> "Connected to ${selectedRoom.displayName} ($savedHost)"
+            is AndroidTvState.Connecting -> "Connecting to $savedHost…"
+            is AndroidTvState.Reconnecting -> {
+                val detail = st.reason?.takeIf { it.isNotBlank() }
+                if (detail != null) {
+                    "Reconnecting to $savedHost (attempt ${st.attempt}): $detail"
+                } else {
+                    "Reconnecting to $savedHost (attempt ${st.attempt})…"
+                }
+            }
+            is AndroidTvState.Error -> "Connection error: ${st.message}"
+            is AndroidTvState.Idle -> when {
+                savedHost.isBlank() -> "No TV IP address saved yet"
+                isPaired -> "Paired with $savedHost (not connected)"
+                else -> "Ready to pair with $savedHost"
+            }
+        }
+
+        ModalBottomSheet(
+            onDismissRequest = { showSettingsSheet = false },
+            sheetState = sheetState,
+            containerColor = MaterialTheme.colorScheme.surface
+        ) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 20.dp)
+                    .padding(bottom = 28.dp),
+                verticalArrangement = Arrangement.spacedBy(12.dp)
+            ) {
+                Text(
+                    text = "Wi-Fi TV Settings",
+                    style = MaterialTheme.typography.titleLarge,
+                    fontWeight = FontWeight.Bold
+                )
+
+                // Room selector
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    TvRoom.entries.forEach { room ->
+                        val selected = room == selectedRoom
+                        if (selected) {
+                            Button(
+                                onClick = {
+                                    selectedRoom = room
+                                    saveSelectedTvRoom(context, room)
+                                },
+                                modifier = Modifier.weight(1f),
+                                shape = RoundedCornerShape(12.dp)
+                            ) {
+                                Text(room.displayName)
+                            }
+                        } else {
+                            OutlinedButton(
+                                onClick = {
+                                    selectedRoom = room
+                                    saveSelectedTvRoom(context, room)
+                                },
+                                modifier = Modifier.weight(1f),
+                                shape = RoundedCornerShape(12.dp)
+                            ) {
+                                Text(room.displayName)
+                            }
+                        }
+                    }
+                }
+
+                Text(
+                    text = stateSummary,
+                    style = MaterialTheme.typography.bodyMedium,
+                    fontWeight = FontWeight.Medium
+                )
+                Text(
+                    text = statusMessage,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    OutlinedTextField(
+                        value = hostInput,
+                        onValueChange = { hostInput = it },
+                        modifier = Modifier.weight(1f),
+                        label = { Text("${selectedRoom.displayName} TV IP") },
+                        placeholder = { Text(DEFAULT_LIVING_ROOM_IP) },
+                        singleLine = true
+                    )
+                    OutlinedButton(
+                        onClick = {
+                            val cleaned = hostInput.trim()
+                            saveRoomHost(context, selectedRoom, cleaned)
+                            savedHost = cleaned
+                            statusMessage = if (cleaned.isBlank()) {
+                                "Cleared IP for ${selectedRoom.displayName}."
+                            } else {
+                                "Saved IP: $cleaned"
+                            }
+                        },
+                        enabled = hostInput.trim() != savedHost
+                    ) {
+                        Text("Save")
+                    }
+                }
+
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    Button(
+                        onClick = ::startPairOrConnect,
+                        modifier = Modifier.weight(1f),
+                        enabled = hostInput.trim().isNotBlank() &&
+                            connectionState !is AndroidTvState.Active &&
+                            connectionState !is AndroidTvState.Connecting
+                    ) {
+                        Text(
+                            when {
+                                connectionState is AndroidTvState.Active -> "Connected"
+                                connectionState is AndroidTvState.Connecting -> "Connecting…"
+                                isPaired -> "Connect"
+                                else -> "Pair TV"
+                            }
+                        )
+                    }
+
+                    if (connectionState is AndroidTvState.Active ||
+                        connectionState is AndroidTvState.Connecting ||
+                        connectionState is AndroidTvState.Reconnecting
+                    ) {
+                        OutlinedButton(
+                            onClick = {
+                                remote?.disconnect()
+                                statusMessage = "Disconnected from ${selectedRoom.displayName}."
+                            }
+                        ) {
+                            Text("Disconnect")
+                        }
+                    }
+
+                    if (isPaired) {
+                        OutlinedButton(
+                            onClick = {
+                                remote?.unpair()
+                                pairingRevision++
+                                statusMessage = "Forgot saved pairing for ${selectedRoom.displayName}."
+                            }
+                        ) {
+                            Text("Forget")
+                        }
+                    }
+                }
             }
         }
     }
 
+    // ---- 6-Character Pairing Code Dialog ----
     if (pairingRequest != null) {
         AlertDialog(
             onDismissRequest = {
                 pairingRequest?.complete(null)
                 pairingRequest = null
             },
-            title = { Text("Enter the TV pairing code") },
+            title = { Text("Enter TV pairing code") },
             text = {
                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     Text(
                         "A 6-character code should now be showing on ${selectedRoom.displayName}. " +
-                            "Enter it below (digits 0–9 and letters A–F)."
+                            "Enter it below (0–9 and A–F)."
                     )
                     OutlinedTextField(
                         value = pairingCode,
@@ -295,302 +766,94 @@ fun TvRemoteScreen(
             }
         )
     }
-
-    LazyColumn(
-        modifier = modifier
-            .fillMaxSize()
-            .padding(horizontal = 16.dp),
-        contentPadding = PaddingValues(top = 12.dp, bottom = 32.dp),
-        verticalArrangement = Arrangement.spacedBy(16.dp),
-        horizontalAlignment = Alignment.CenterHorizontally
-    ) {
-        item {
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(12.dp)
-            ) {
-                OutlinedButton(onClick = onBack) {
-                    Text("Back")
-                }
-                Column(modifier = Modifier.weight(1f)) {
-                    Text(
-                        text = "TV Remote",
-                        style = MaterialTheme.typography.headlineMedium,
-                        fontWeight = FontWeight.Bold
-                    )
-                    Text(
-                        text = "Brian Wi-Fi TV control",
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                    )
-                }
-            }
-        }
-
-        item {
-            RoomSelector(
-                selectedRoom = selectedRoom,
-                onRoomSelected = { selectedRoom = it }
-            )
-        }
-
-        item {
-            RemoteControl(
-                room = selectedRoom,
-                connectionState = connectionState,
-                onCommand = ::send
-            )
-        }
-
-        item {
-            ConnectionCard(
-                room = selectedRoom,
-                hostInput = hostInput,
-                savedHost = savedHost,
-                isPaired = isPaired,
-                connectionState = connectionState,
-                statusMessage = statusMessage,
-                onHostInputChange = { hostInput = it },
-                onSaveHost = {
-                    val cleaned = hostInput.trim()
-                    saveRoomHost(context, selectedRoom, cleaned)
-                    savedHost = cleaned
-                    statusMessage = if (cleaned.isBlank()) {
-                        "Cleared IP address for ${selectedRoom.displayName}."
-                    } else {
-                        "Saved ${selectedRoom.displayName} IP: $cleaned"
-                    }
-                },
-                onPairOrConnect = ::startPairOrConnect,
-                onDisconnect = {
-                    remote?.disconnect()
-                    statusMessage = "Disconnected from ${selectedRoom.displayName}."
-                },
-                onForgetPairing = {
-                    remote?.unpair()
-                    pairingRevision++
-                    statusMessage = "Cleared saved pairing for ${selectedRoom.displayName}."
-                }
-            )
-        }
-    }
 }
 
+// ---- Remote Visual Components ----
+
 @Composable
-private fun RoomSelector(
-    selectedRoom: TvRoom,
-    onRoomSelected: (TvRoom) -> Unit
+private fun CircularDPadPage(
+    onUp: () -> Unit,
+    onDown: () -> Unit,
+    onLeft: () -> Unit,
+    onRight: () -> Unit,
+    onOk: () -> Unit
 ) {
-    Row(
-        modifier = Modifier.fillMaxWidth(),
-        horizontalArrangement = Arrangement.spacedBy(10.dp)
+    BoxWithConstraints(
+        modifier = Modifier.fillMaxSize(),
+        contentAlignment = Alignment.Center
     ) {
-        TvRoom.entries.forEach { room ->
-            val selected = room == selectedRoom
-            if (selected) {
-                Button(
-                    onClick = { onRoomSelected(room) },
-                    modifier = Modifier.weight(1f),
-                    shape = RoundedCornerShape(14.dp)
-                ) {
-                    Text(room.displayName)
-                }
-            } else {
-                OutlinedButton(
-                    onClick = { onRoomSelected(room) },
-                    modifier = Modifier.weight(1f),
-                    shape = RoundedCornerShape(14.dp)
-                ) {
-                    Text(room.displayName)
-                }
-            }
-        }
-    }
-}
+        val diameter = minOf(maxWidth, maxHeight, 250.dp).coerceAtLeast(160.dp)
+        val okSize = diameter * 0.36f
+        val arrowPadding = diameter * 0.08f
 
-@Composable
-private fun RemoteControl(
-    room: TvRoom,
-    connectionState: AndroidTvState,
-    onCommand: (RemoteCommand) -> Unit
-) {
-    val dotColor = when (connectionState) {
-        is AndroidTvState.Active -> RemoteConnectedDot
-        is AndroidTvState.Connecting,
-        is AndroidTvState.Reconnecting -> RemotePendingDot
-        is AndroidTvState.Error -> RemotePower
-        is AndroidTvState.Idle -> RemoteMutedText.copy(alpha = 0.45f)
-    }
-
-    Column(
-        modifier = Modifier
-            .width(328.dp)
-            .clip(RoundedCornerShape(42.dp))
-            .background(
-                Brush.verticalGradient(
-                    colors = listOf(RemoteBodyTop, RemoteBodyBottom)
+        Box(
+            modifier = Modifier
+                .size(diameter)
+                .clip(CircleShape)
+                .background(
+                    Brush.radialGradient(
+                        colors = listOf(RemoteButtonElevated, RemoteButtonBg)
+                    )
                 )
-            )
-            .border(
-                width = 1.dp,
-                color = Color.White.copy(alpha = 0.12f),
-                shape = RoundedCornerShape(42.dp)
-            )
-            .padding(horizontal = 22.dp, vertical = 26.dp),
-        horizontalAlignment = Alignment.CenterHorizontally,
-        verticalArrangement = Arrangement.spacedBy(18.dp)
-    ) {
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.SpaceBetween
+                .border(1.5.dp, Color.White.copy(alpha = 0.12f), CircleShape),
+            contentAlignment = Alignment.Center
         ) {
-            RemoteCircleButton(
-                label = "Power",
-                symbol = "⏻",
-                color = RemotePower,
-                onClick = { onCommand(RemoteCommand.POWER) }
-            )
-            Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(6.dp)
-                ) {
-                    Box(
-                        modifier = Modifier
-                            .size(8.dp)
-                            .clip(CircleShape)
-                            .background(dotColor)
-                    )
-                    Text(
-                        text = "BRIAN",
-                        color = RemoteAccent,
-                        fontWeight = FontWeight.Black,
-                        letterSpacing = 2.sp
-                    )
-                }
-                Text(
-                    text = if (room == TvRoom.LIVING_ROOM) "LIVING ROOM" else "BEDROOM",
-                    color = RemoteMutedText,
-                    fontSize = 10.sp,
-                    letterSpacing = 1.sp
-                )
-            }
-            RemoteCircleButton(
-                label = "Input",
-                symbol = "INPUT",
-                color = RemoteButton,
-                onClick = { onCommand(RemoteCommand.INPUT) }
-            )
-        }
-
-        AppShortcutRows(onCommand)
-        DirectionPad(onCommand)
-
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.SpaceEvenly
-        ) {
-            RemoteRoundTextButton("BACK", "↩") { onCommand(RemoteCommand.BACK) }
-            RemoteRoundTextButton("HOME", "⌂") { onCommand(RemoteCommand.HOME) }
-            RemoteRoundTextButton("MENU", "☰") { onCommand(RemoteCommand.MENU) }
-        }
-
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.spacedBy(14.dp)
-        ) {
-            Rocker(
-                topLabel = "+",
-                middleLabel = "VOL",
-                bottomLabel = "−",
-                topDescription = "Volume up",
-                bottomDescription = "Volume down",
-                onTop = { onCommand(RemoteCommand.VOLUME_UP) },
-                onBottom = { onCommand(RemoteCommand.VOLUME_DOWN) },
-                modifier = Modifier.weight(1f)
-            )
-            RemoteTallButton(
-                label = "MUTE",
-                symbol = "◖",
-                onClick = { onCommand(RemoteCommand.MUTE) },
-                modifier = Modifier.weight(0.82f)
-            )
-            Rocker(
-                topLabel = "+",
-                middleLabel = "CH",
-                bottomLabel = "−",
-                topDescription = "Channel up",
-                bottomDescription = "Channel down",
-                onTop = { onCommand(RemoteCommand.CHANNEL_UP) },
-                onBottom = { onCommand(RemoteCommand.CHANNEL_DOWN) },
-                modifier = Modifier.weight(1f)
-            )
-        }
-
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.SpaceEvenly
-        ) {
-            RemoteRoundTextButton("REWIND", "◀◀") { onCommand(RemoteCommand.REWIND) }
-            RemoteRoundTextButton("PLAY", "▶Ⅱ") { onCommand(RemoteCommand.PLAY_PAUSE) }
-            RemoteRoundTextButton("FORWARD", "▶▶") {
-                onCommand(RemoteCommand.FAST_FORWARD)
-            }
-        }
-    }
-}
-
-@Composable
-private fun AppShortcutRows(onCommand: (RemoteCommand) -> Unit) {
-    val firstRow = listOf(
-        Triple("NETFLIX", Color(0xFFE50914), RemoteCommand.NETFLIX),
-        Triple("PRIME", Color(0xFF1A98FF), RemoteCommand.PRIME_VIDEO),
-        Triple("YOUTUBE", Color(0xFFFF3D34), RemoteCommand.YOUTUBE)
-    )
-    val secondRow = listOf(
-        Triple("BBC iPLAYER", Color(0xFF8C55D8), RemoteCommand.BBC_IPLAYER),
-        Triple("PARAMOUNT+", Color(0xFF0064FF), RemoteCommand.PARAMOUNT_PLUS)
-    )
-
-    Column(
-        modifier = Modifier.fillMaxWidth(),
-        verticalArrangement = Arrangement.spacedBy(7.dp)
-    ) {
-        AppShortcutRow(firstRow, onCommand)
-        AppShortcutRow(secondRow, onCommand)
-    }
-}
-
-@Composable
-private fun AppShortcutRow(
-    shortcuts: List<Triple<String, Color, RemoteCommand>>,
-    onCommand: (RemoteCommand) -> Unit
-) {
-    Row(
-        modifier = Modifier.fillMaxWidth(),
-        horizontalArrangement = Arrangement.spacedBy(7.dp)
-    ) {
-        shortcuts.forEach { (label, color, command) ->
-            Surface(
+            // Up
+            DPadDirectionButton(
+                symbol = "▲",
+                contentDesc = "Up",
+                onClick = onUp,
                 modifier = Modifier
-                    .weight(1f)
-                    .height(34.dp)
-                    .semantics {
-                        role = Role.Button
-                        contentDescription = label
-                    }
-                    .clickable { onCommand(command) },
-                shape = RoundedCornerShape(9.dp),
-                color = color.copy(alpha = 0.92f)
+                    .align(Alignment.TopCenter)
+                    .padding(top = arrowPadding)
+                    .size(diameter * 0.28f)
+            )
+            // Down
+            DPadDirectionButton(
+                symbol = "▼",
+                contentDesc = "Down",
+                onClick = onDown,
+                modifier = Modifier
+                    .align(Alignment.BottomCenter)
+                    .padding(bottom = arrowPadding)
+                    .size(diameter * 0.28f)
+            )
+            // Left
+            DPadDirectionButton(
+                symbol = "◀",
+                contentDesc = "Left",
+                onClick = onLeft,
+                modifier = Modifier
+                    .align(Alignment.CenterStart)
+                    .padding(start = arrowPadding)
+                    .size(diameter * 0.28f)
+            )
+            // Right
+            DPadDirectionButton(
+                symbol = "▶",
+                contentDesc = "Right",
+                onClick = onRight,
+                modifier = Modifier
+                    .align(Alignment.CenterEnd)
+                    .padding(end = arrowPadding)
+                    .size(diameter * 0.28f)
+            )
+
+            // Center OK button
+            Surface(
+                onClick = onOk,
+                modifier = Modifier.size(okSize),
+                shape = CircleShape,
+                color = RemoteBodyBottom,
+                border = BorderStroke(1.5.dp, RemoteAccent.copy(alpha = 0.7f)),
+                shadowElevation = 4.dp
             ) {
                 Box(contentAlignment = Alignment.Center) {
                     Text(
-                        text = label,
-                        color = Color.White,
-                        fontSize = 9.sp,
-                        fontWeight = FontWeight.Black,
-                        textAlign = TextAlign.Center
+                        text = "OK",
+                        color = RemoteAccent,
+                        fontWeight = FontWeight.Bold,
+                        fontSize = 18.sp
                     )
                 }
             }
@@ -599,66 +862,163 @@ private fun AppShortcutRow(
 }
 
 @Composable
-private fun DirectionPad(onCommand: (RemoteCommand) -> Unit) {
+private fun DPadDirectionButton(
+    symbol: String,
+    contentDesc: String,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier
+) {
     Box(
-        modifier = Modifier
-            .size(206.dp)
+        modifier = modifier
             .clip(CircleShape)
-            .background(RemoteButton)
-            .border(1.dp, Color.White.copy(alpha = 0.1f), CircleShape)
+            .semantics {
+                role = Role.Button
+                contentDescription = contentDesc
+            }
+            .clickable(onClick = onClick),
+        contentAlignment = Alignment.Center
     ) {
-        DirectionButton(
-            symbol = "▲",
-            description = "Up",
-            modifier = Modifier
-                .align(Alignment.TopCenter)
-                .size(width = 82.dp, height = 68.dp),
-            onClick = { onCommand(RemoteCommand.UP) }
+        Text(
+            text = symbol,
+            color = RemoteTextPrimary,
+            fontSize = 20.sp,
+            fontWeight = FontWeight.Bold
         )
-        DirectionButton(
-            symbol = "▼",
-            description = "Down",
-            modifier = Modifier
-                .align(Alignment.BottomCenter)
-                .size(width = 82.dp, height = 68.dp),
-            onClick = { onCommand(RemoteCommand.DOWN) }
+    }
+}
+
+@Composable
+private fun NumberPadPage(
+    onKey: (AndroidTvKey, String) -> Unit
+) {
+    val rows = listOf(
+        listOf(
+            "1" to AndroidTvKey.Digit1,
+            "2" to AndroidTvKey.Digit2,
+            "3" to AndroidTvKey.Digit3
+        ),
+        listOf(
+            "4" to AndroidTvKey.Digit4,
+            "5" to AndroidTvKey.Digit5,
+            "6" to AndroidTvKey.Digit6
+        ),
+        listOf(
+            "7" to AndroidTvKey.Digit7,
+            "8" to AndroidTvKey.Digit8,
+            "9" to AndroidTvKey.Digit9
+        ),
+        listOf(
+            "TV" to AndroidTvKey.TvInput,
+            "0" to AndroidTvKey.Digit0,
+            "Menu" to AndroidTvKey.Menu
         )
-        DirectionButton(
-            symbol = "◀",
-            description = "Left",
-            modifier = Modifier
-                .align(Alignment.CenterStart)
-                .size(width = 68.dp, height = 82.dp),
-            onClick = { onCommand(RemoteCommand.LEFT) }
-        )
-        DirectionButton(
-            symbol = "▶",
-            description = "Right",
-            modifier = Modifier
-                .align(Alignment.CenterEnd)
-                .size(width = 68.dp, height = 82.dp),
-            onClick = { onCommand(RemoteCommand.RIGHT) }
-        )
-        Surface(
-            modifier = Modifier
-                .align(Alignment.Center)
-                .size(78.dp)
-                .semantics {
-                    role = Role.Button
-                    contentDescription = "OK"
+    )
+
+    Column(
+        modifier = Modifier
+            .fillMaxSize()
+            .padding(horizontal = 16.dp, vertical = 4.dp),
+        verticalArrangement = Arrangement.spacedBy(8.dp, Alignment.CenterVertically),
+        horizontalAlignment = Alignment.CenterHorizontally
+    ) {
+        rows.forEach { rowItems ->
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .weight(1f),
+                horizontalArrangement = Arrangement.spacedBy(10.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                rowItems.forEach { (label, key) ->
+                    val isUtility = label == "TV" || label == "Menu"
+                    Surface(
+                        onClick = { onKey(key, label) },
+                        modifier = Modifier
+                            .weight(1f)
+                            .fillMaxHeight(),
+                        shape = RoundedCornerShape(18.dp),
+                        color = if (isUtility) RemoteButtonElevated else RemoteButtonBg,
+                        border = BorderStroke(1.dp, Color.White.copy(alpha = 0.08f))
+                    ) {
+                        Box(contentAlignment = Alignment.Center) {
+                            Text(
+                                text = label,
+                                color = if (isUtility) RemoteAccent else RemoteTextPrimary,
+                                fontSize = if (isUtility) 14.sp else 20.sp,
+                                fontWeight = FontWeight.SemiBold,
+                                textAlign = TextAlign.Center
+                            )
+                        }
+                    }
                 }
-                .clickable { onCommand(RemoteCommand.OK) },
-            shape = CircleShape,
-            color = RemoteBodyBottom,
-            border = androidx.compose.foundation.BorderStroke(
-                2.dp,
-                RemoteAccent.copy(alpha = 0.7f)
-            )
+            }
+        }
+    }
+}
+
+@Composable
+private fun VerticalRockerPill(
+    label: String,
+    topSymbol: String,
+    bottomSymbol: String,
+    topContentDesc: String,
+    bottomContentDesc: String,
+    onTopClick: () -> Unit,
+    onBottomClick: () -> Unit
+) {
+    Surface(
+        modifier = Modifier
+            .width(56.dp)
+            .fillMaxHeight(),
+        shape = RoundedCornerShape(28.dp),
+        color = RemoteButtonBg,
+        border = BorderStroke(1.dp, Color.White.copy(alpha = 0.1f))
+    ) {
+        Column(
+            modifier = Modifier.fillMaxSize(),
+            horizontalAlignment = Alignment.CenterHorizontally,
+            verticalArrangement = Arrangement.SpaceBetween
         ) {
-            Box(contentAlignment = Alignment.Center) {
+            Box(
+                modifier = Modifier
+                    .weight(1f)
+                    .fillMaxWidth()
+                    .semantics {
+                        role = Role.Button
+                        contentDescription = topContentDesc
+                    }
+                    .clickable(onClick = onTopClick),
+                contentAlignment = Alignment.Center
+            ) {
                 Text(
-                    text = "OK",
-                    color = RemoteText,
+                    text = topSymbol,
+                    color = RemoteTextPrimary,
+                    fontSize = 20.sp,
+                    fontWeight = FontWeight.Bold
+                )
+            }
+            Text(
+                text = label,
+                color = RemoteTextMuted,
+                fontSize = 10.sp,
+                fontWeight = FontWeight.SemiBold,
+                letterSpacing = 1.sp
+            )
+            Box(
+                modifier = Modifier
+                    .weight(1f)
+                    .fillMaxWidth()
+                    .semantics {
+                        role = Role.Button
+                        contentDescription = bottomContentDesc
+                    }
+                    .clickable(onClick = onBottomClick),
+                contentAlignment = Alignment.Center
+            ) {
+                Text(
+                    text = bottomSymbol,
+                    color = RemoteTextPrimary,
+                    fontSize = 20.sp,
                     fontWeight = FontWeight.Bold
                 )
             }
@@ -667,280 +1027,76 @@ private fun DirectionPad(onCommand: (RemoteCommand) -> Unit) {
 }
 
 @Composable
-private fun DirectionButton(
+private fun CircularIconButton(
     symbol: String,
-    description: String,
-    modifier: Modifier,
-    onClick: () -> Unit
-) {
-    Box(
-        modifier = modifier
-            .semantics {
-                role = Role.Button
-                contentDescription = description
-            }
-            .clickable(onClick = onClick),
-        contentAlignment = Alignment.Center
-    ) {
-        Text(symbol, color = RemoteMutedText, fontSize = 18.sp)
-    }
-}
-
-@Composable
-private fun RemoteCircleButton(
-    label: String,
-    symbol: String,
-    color: Color,
-    onClick: () -> Unit
+    contentDesc: String,
+    onClick: () -> Unit,
+    size: Dp = 48.dp,
+    containerColor: Color = RemoteButtonBg
 ) {
     Surface(
+        onClick = onClick,
         modifier = Modifier
-            .size(48.dp)
+            .size(size)
             .semantics {
                 role = Role.Button
-                contentDescription = label
-            }
-            .clickable(onClick = onClick),
+                contentDescription = contentDesc
+            },
         shape = CircleShape,
-        color = color,
-        tonalElevation = 4.dp
+        color = containerColor,
+        border = BorderStroke(1.dp, Color.White.copy(alpha = 0.08f))
     ) {
         Box(contentAlignment = Alignment.Center) {
             Text(
                 text = symbol,
-                color = RemoteText,
-                fontSize = if (symbol.length > 2) 8.sp else 21.sp,
-                fontWeight = FontWeight.Bold
+                color = RemoteTextPrimary,
+                fontSize = 18.sp,
+                fontWeight = FontWeight.SemiBold
             )
         }
     }
 }
 
 @Composable
-private fun RemoteRoundTextButton(
-    label: String,
+private fun LabeledCircularButton(
     symbol: String,
-    onClick: () -> Unit
+    label: String,
+    onClick: () -> Unit,
+    highlighted: Boolean = false
 ) {
-    Column(horizontalAlignment = Alignment.CenterHorizontally) {
+    Column(
+        horizontalAlignment = Alignment.CenterHorizontally,
+        verticalArrangement = Arrangement.spacedBy(3.dp)
+    ) {
         Surface(
+            onClick = onClick,
             modifier = Modifier
-                .size(46.dp)
+                .size(48.dp)
                 .semantics {
                     role = Role.Button
                     contentDescription = label
-                }
-                .clickable(onClick = onClick),
+                },
             shape = CircleShape,
-            color = RemoteButton
+            color = if (highlighted) RemoteButtonElevated else RemoteButtonBg,
+            border = BorderStroke(
+                1.dp,
+                if (highlighted) RemoteAccent.copy(alpha = 0.8f) else Color.White.copy(alpha = 0.08f)
+            )
         ) {
             Box(contentAlignment = Alignment.Center) {
-                Text(symbol, color = RemoteText, fontSize = 15.sp)
+                Text(
+                    text = symbol,
+                    color = if (highlighted) RemoteAccent else RemoteTextPrimary,
+                    fontSize = if (symbol.length > 2) 13.sp else 18.sp,
+                    fontWeight = FontWeight.SemiBold
+                )
             }
-        }
-        Spacer(Modifier.height(4.dp))
-        Text(label, color = RemoteMutedText, fontSize = 8.sp)
-    }
-}
-
-@Composable
-private fun Rocker(
-    topLabel: String,
-    middleLabel: String,
-    bottomLabel: String,
-    topDescription: String,
-    bottomDescription: String,
-    onTop: () -> Unit,
-    onBottom: () -> Unit,
-    modifier: Modifier = Modifier
-) {
-    Column(
-        modifier = modifier
-            .clip(RoundedCornerShape(24.dp))
-            .background(RemoteButton)
-            .border(1.dp, Color.White.copy(alpha = 0.08f), RoundedCornerShape(24.dp)),
-        horizontalAlignment = Alignment.CenterHorizontally
-    ) {
-        Box(
-            modifier = Modifier
-                .fillMaxWidth()
-                .height(45.dp)
-                .semantics {
-                    role = Role.Button
-                    contentDescription = topDescription
-                }
-                .clickable(onClick = onTop),
-            contentAlignment = Alignment.Center
-        ) {
-            Text(topLabel, color = RemoteText, fontSize = 22.sp)
         }
         Text(
-            middleLabel,
-            color = RemoteAccent,
-            fontSize = 9.sp,
-            fontWeight = FontWeight.Bold
+            text = label,
+            color = RemoteTextMuted,
+            fontSize = 10.sp,
+            maxLines = 1
         )
-        Box(
-            modifier = Modifier
-                .fillMaxWidth()
-                .height(45.dp)
-                .semantics {
-                    role = Role.Button
-                    contentDescription = bottomDescription
-                }
-                .clickable(onClick = onBottom),
-            contentAlignment = Alignment.Center
-        ) {
-            Text(bottomLabel, color = RemoteText, fontSize = 24.sp)
-        }
-    }
-}
-
-@Composable
-private fun RemoteTallButton(
-    label: String,
-    symbol: String,
-    onClick: () -> Unit,
-    modifier: Modifier = Modifier
-) {
-    Surface(
-        modifier = modifier
-            .aspectRatio(0.72f)
-            .semantics {
-                role = Role.Button
-                contentDescription = label
-            }
-            .clickable(onClick = onClick),
-        shape = RoundedCornerShape(24.dp),
-        color = RemoteButtonPressed
-    ) {
-        Column(
-            horizontalAlignment = Alignment.CenterHorizontally,
-            verticalArrangement = Arrangement.Center
-        ) {
-            Text(symbol, color = RemoteText, fontSize = 22.sp)
-            Text(label, color = RemoteMutedText, fontSize = 8.sp)
-        }
-    }
-}
-
-@Composable
-private fun ConnectionCard(
-    room: TvRoom,
-    hostInput: String,
-    savedHost: String,
-    isPaired: Boolean,
-    connectionState: AndroidTvState,
-    statusMessage: String,
-    onHostInputChange: (String) -> Unit,
-    onSaveHost: () -> Unit,
-    onPairOrConnect: () -> Unit,
-    onDisconnect: () -> Unit,
-    onForgetPairing: () -> Unit
-) {
-    val stateSummary = when (connectionState) {
-        is AndroidTvState.Active -> "Connected to ${room.displayName} ($savedHost)"
-        is AndroidTvState.Connecting -> "Connecting to $savedHost…"
-        is AndroidTvState.Reconnecting -> {
-            val detail = connectionState.reason?.takeIf { it.isNotBlank() }
-            if (detail != null) {
-                "Reconnecting to $savedHost (attempt ${connectionState.attempt}): $detail"
-            } else {
-                "Reconnecting to $savedHost (attempt ${connectionState.attempt})…"
-            }
-        }
-        is AndroidTvState.Error -> "Connection error: ${connectionState.message}"
-        is AndroidTvState.Idle -> if (savedHost.isBlank()) {
-            "No TV IP address saved yet"
-        } else if (isPaired) {
-            "Paired with $savedHost (not connected)"
-        } else {
-            "Ready to pair with $savedHost"
-        }
-    }
-
-    Card(
-        modifier = Modifier.fillMaxWidth(),
-        shape = RoundedCornerShape(20.dp),
-        colors = CardDefaults.cardColors(
-            containerColor = MaterialTheme.colorScheme.surface
-        )
-    ) {
-        Column(
-            modifier = Modifier.padding(16.dp),
-            verticalArrangement = Arrangement.spacedBy(10.dp)
-        ) {
-            Text(
-                text = "Wi-Fi TV connection",
-                style = MaterialTheme.typography.titleMedium,
-                fontWeight = FontWeight.SemiBold
-            )
-            Text(
-                text = stateSummary,
-                style = MaterialTheme.typography.bodyMedium,
-                fontWeight = FontWeight.Medium
-            )
-            Text(
-                text = statusMessage,
-                style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant
-            )
-
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(8.dp)
-            ) {
-                OutlinedTextField(
-                    value = hostInput,
-                    onValueChange = onHostInputChange,
-                    modifier = Modifier.weight(1f),
-                    label = { Text("${room.displayName} TV IP") },
-                    placeholder = { Text("e.g. 192.168.0.234") },
-                    singleLine = true
-                )
-                OutlinedButton(
-                    onClick = onSaveHost,
-                    enabled = hostInput.trim() != savedHost
-                ) {
-                    Text("Save")
-                }
-            }
-
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(8.dp)
-            ) {
-                Button(
-                    onClick = onPairOrConnect,
-                    modifier = Modifier.weight(1f),
-                    enabled = hostInput.trim().isNotBlank() &&
-                        connectionState !is AndroidTvState.Active &&
-                        connectionState !is AndroidTvState.Connecting
-                ) {
-                    Text(
-                        when {
-                            connectionState is AndroidTvState.Active -> "Connected"
-                            connectionState is AndroidTvState.Connecting -> "Connecting…"
-                            isPaired -> "Connect TV"
-                            else -> "Pair TV"
-                        }
-                    )
-                }
-
-                if (connectionState is AndroidTvState.Active ||
-                    connectionState is AndroidTvState.Connecting ||
-                    connectionState is AndroidTvState.Reconnecting
-                ) {
-                    OutlinedButton(onClick = onDisconnect) {
-                        Text("Disconnect")
-                    }
-                } else if (isPaired) {
-                    OutlinedButton(onClick = onForgetPairing) {
-                        Text("Forget")
-                    }
-                }
-            }
-        }
     }
 }

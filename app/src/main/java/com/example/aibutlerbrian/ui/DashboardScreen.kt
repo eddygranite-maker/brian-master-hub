@@ -203,6 +203,7 @@ fun DashboardScreen(modifier: Modifier = Modifier) {
         "entertainment" -> EntertainmentScreen(
             modifier = modifier,
             onOpenTv = { currentRoute = "entertainment/tv" },
+            onOpenStreaming = { currentRoute = "entertainment/streaming" },
             onOpenMusic = { currentRoute = "entertainment/music" },
             onOpenWatchlist = { currentRoute = "entertainment/watchlist" },
             onOpenLighting = { currentRoute = "entertainment/lighting" },
@@ -214,8 +215,15 @@ fun DashboardScreen(modifier: Modifier = Modifier) {
             onBack = { currentRoute = "entertainment" }
         )
 
+        "entertainment/streaming" -> StreamingTvScreen(
+            modifier = modifier,
+            onOpenTvRemote = { currentRoute = "entertainment/tv" },
+            onBack = { currentRoute = "entertainment" }
+        )
+
         "entertainment/music" -> MusicControlScreen(
             modifier = modifier,
+            onOpenTvRemote = { currentRoute = "entertainment/tv" },
             onBack = { currentRoute = "entertainment" }
         )
 
