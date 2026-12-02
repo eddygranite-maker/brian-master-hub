@@ -256,7 +256,7 @@ internal fun EntertainmentScreen(
             OptionCard(
                 badge = "☀",
                 title = "Lighting",
-                subtitle = "Phase 2 smart bulb controls",
+                subtitle = "Tuya smart bulbs & Tap-to-Run scenes",
                 onClick = onOpenLighting
             )
         }
@@ -508,45 +508,6 @@ internal fun MusicControlScreen(
                     ) {
                         Text("Vol +")
                     }
-                }
-            }
-        }
-    }
-}
-
-@Composable
-internal fun LightingPlaceholderScreen(
-    onBack: () -> Unit,
-    modifier: Modifier = Modifier
-) {
-    SubScreenScaffold(
-        title = "Lighting",
-        subtitle = "Smart bulb controls",
-        onBack = onBack,
-        modifier = modifier
-    ) {
-        item {
-            SectionCard(title = "Phase 2 — Smart Bulbs") {
-                Text(
-                    text = "This space is ready for direct smart bulb controls in Phase 2.",
-                    style = MaterialTheme.typography.bodyLarge
-                )
-                Text(
-                    text = "Planned controls: Living Room & Bedroom toggles, brightness dimming, warm/cool scenes, and voice triggers via Brian.",
-                    style = MaterialTheme.typography.bodyMedium,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                )
-                Spacer(modifier = Modifier.height(4.dp))
-                Surface(
-                    shape = RoundedCornerShape(12.dp),
-                    color = MaterialTheme.colorScheme.primaryContainer
-                ) {
-                    Text(
-                        text = "Status: Waiting for Phase 2 bulb integration",
-                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
-                        style = MaterialTheme.typography.labelLarge,
-                        color = MaterialTheme.colorScheme.onPrimaryContainer
-                    )
                 }
             }
         }

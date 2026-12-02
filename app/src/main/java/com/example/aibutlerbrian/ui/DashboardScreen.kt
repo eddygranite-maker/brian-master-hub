@@ -236,7 +236,7 @@ fun DashboardScreen(modifier: Modifier = Modifier) {
             modifier = modifier
         )
 
-        "entertainment/lighting" -> LightingPlaceholderScreen(
+        "entertainment/lighting" -> LightingScreen(
             modifier = modifier,
             onBack = { currentRoute = "entertainment" }
         )
