@@ -1,0 +1,13 @@
+{
+  "functions": {
+    "api/chat.mjs": {
+      "maxDuration": 60
+    },
+    "api/gemini-token.mjs": {
+      "maxDuration": 30
+    },
+    "api/realtime-token.mjs": {
+      "maxDuration": 30
+    }
+  }
+}
