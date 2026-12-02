@@ -401,7 +401,11 @@ class AndroidTvSession(
     }
 
     suspend fun sendKey(key: AndroidTvKey, direction: RemoteDirection = RemoteDirection.SHORT) {
-        val ch = channel ?: return logW("sendKey: not connected")
+        val ch = channel
+        if (ch == null) {
+            logW("sendKey: not connected")
+            return
+        }
         ch.send(RemoteMessage.KeyInject(key.wire, direction))
     }
 
@@ -424,7 +428,11 @@ class AndroidTvSession(
     // the actual achieved level (not the requested one) as the StateFlow
     // updates. `levelFraction` is clamped to [0,1].
     suspend fun setVolume(levelFraction: Float) {
-        val ch = channel ?: return logW("setVolume: not connected")
+        val ch = channel
+        if (ch == null) {
+            logW("setVolume: not connected")
+            return
+        }
         val v = _volume.value
         val target = (levelFraction.coerceIn(0f, 1f) * v.max).toInt()
         ch.send(RemoteMessage.SetVolumeLevel(
@@ -441,7 +449,11 @@ class AndroidTvSession(
     }
 
     suspend fun launchApp(uri: String) {
-        val ch = channel ?: return logW("launchApp: not connected")
+        val ch = channel
+        if (ch == null) {
+            logW("launchApp: not connected")
+            return
+        }
         ch.send(RemoteMessage.AppLinkLaunchRequest(uri))
     }
 
@@ -469,8 +481,15 @@ class AndroidTvSession(
     // Backspace button shortens to empty); the wire shape stays valid
     // because `start=0, end=prev.length, value=""` encodes cleanly.
     suspend fun sendImeText(newText: String) {
-        val ch = channel ?: return logW("sendImeText: not connected")
-        if (_imePrompt.value == null) return logW("sendImeText: no active IME prompt")
+        val ch = channel
+        if (ch == null) {
+            logW("sendImeText: not connected")
+            return
+        }
+        if (_imePrompt.value == null) {
+            logW("sendImeText: no active IME prompt")
+            return
+        }
         val prev = prevTvText
         if (newText == prev) return
         logI("sendImeText: \"$newText\" prevLen=${prev.length} imeCtr=$imeCounter fieldCtr=$fieldCounter")
