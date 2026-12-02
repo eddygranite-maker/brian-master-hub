@@ -70,6 +70,9 @@ class AndroidTvCertStore internal constructor(
     private fun readClient(): AndroidTvCertFactory.Material? {
         val raw = backend.read() ?: return null
         return runCatching { decodeBlob(raw) }
+            .onSuccess {
+                logI("loaded saved ATV client cert (subject=${it.cert.subjectX500Principal})")
+            }
             .onFailure {
                 // Corrupt or unreadable (master key rotated? OS upgrade?).
                 // Drop it; getOrCreateClient() will regenerate. Pairings
@@ -158,7 +161,11 @@ class AndroidTvCertStore internal constructor(
             ).build()
             return object : CertBlobBackend {
                 override fun read(): ByteArray? = if (!file.exists()) null
-                    else runCatching { open().openFileInput().use { it.readBytes() } }.getOrNull()
+                    else runCatching { open().openFileInput().use { it.readBytes() } }
+                        .onFailure {
+                            logW("could not read encrypted ATV client cert, will regenerate: ${it.javaClass.simpleName}: ${it.message}")
+                        }
+                        .getOrNull()
                 override fun write(data: ByteArray) {
                     runCatching { file.delete() }
                     open().openFileOutput().use { it.write(data) }

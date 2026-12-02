@@ -841,7 +841,14 @@ private fun ConnectionCard(
     val stateSummary = when (connectionState) {
         is AndroidTvState.Active -> "Connected to ${room.displayName} ($savedHost)"
         is AndroidTvState.Connecting -> "Connecting to $savedHost…"
-        is AndroidTvState.Reconnecting -> "Reconnecting to $savedHost (attempt ${connectionState.attempt})…"
+        is AndroidTvState.Reconnecting -> {
+            val detail = connectionState.reason?.takeIf { it.isNotBlank() }
+            if (detail != null) {
+                "Reconnecting to $savedHost (attempt ${connectionState.attempt}): $detail"
+            } else {
+                "Reconnecting to $savedHost (attempt ${connectionState.attempt})…"
+            }
+        }
         is AndroidTvState.Error -> "Connection error: ${connectionState.message}"
         is AndroidTvState.Idle -> if (savedHost.isBlank()) {
             "No TV IP address saved yet"

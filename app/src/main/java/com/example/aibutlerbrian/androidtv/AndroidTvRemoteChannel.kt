@@ -39,6 +39,10 @@ class AndroidTvRemoteChannel(
     private val _incoming = MutableSharedFlow<RemoteMessage>(extraBufferCapacity = 64)
     val incoming = _incoming.asSharedFlow()
 
+    @Volatile
+    var lastRemoteError: String? = null
+        private set
+
     fun connect(onClose: (Throwable?) -> Unit): Job {
         val factory = AndroidTvSocketFactory(clientMaterial, expectedServerCertSha256)
         val s = factory.connect(host, port)
@@ -73,6 +77,7 @@ class AndroidTvRemoteChannel(
                             // `message` field carries the offending
                             // RemoteMessage. Surface this loudly so we
                             // can fix whatever the schema mismatch is.
+                            lastRemoteError = msg.message.ifBlank { "RemoteError" }
                             logE("<< ATV RemoteError: ${msg.message}")
                             _incoming.emit(msg)
                         }

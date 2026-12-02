@@ -23,7 +23,7 @@ sealed class AndroidTvState {
     data object Idle : AndroidTvState()
     data object Connecting : AndroidTvState()
     data object Active : AndroidTvState()
-    data class Reconnecting(val attempt: Int) : AndroidTvState()
+    data class Reconnecting(val attempt: Int, val reason: String? = null) : AndroidTvState()
     data class Error(val message: String) : AndroidTvState()
 }
 
@@ -174,9 +174,13 @@ class AndroidTvSession(
         }
     }
 
-    private suspend fun attemptConnect(attempt: Int) {
+    private suspend fun attemptConnect(attempt: Int, lastError: String? = null) {
         logI("attemptConnect(attempt=$attempt) starting → ${device.host}:${device.port}")
-        _state.value = if (attempt == 0) AndroidTvState.Connecting else AndroidTvState.Reconnecting(attempt)
+        _state.value = if (attempt == 0) {
+            AndroidTvState.Connecting
+        } else {
+            AndroidTvState.Reconnecting(attempt, lastError)
+        }
 
         // Tear down any prior channel/scope before opening a new one. Without
         // this, the previous attempt's socket stays half-open and its read
@@ -281,15 +285,23 @@ class AndroidTvSession(
             openLock.withLock {
                 if (manuallyClosed) return@withLock
                 consecutiveFailures += 1
-                scheduleReconnect(consecutiveFailures, e ?: Throwable("transport closed"))
+                val baseCause = e ?: Throwable("transport closed")
+                val remoteErr = closingChannel.lastRemoteError
+                val cause = if (remoteErr != null) {
+                    Throwable("TV $remoteErr (${formatShortError(baseCause)})", baseCause)
+                } else {
+                    baseCause
+                }
+                scheduleReconnect(consecutiveFailures, cause)
             }
         }
     }
 
     private suspend fun scheduleReconnect(attempt: Int, cause: Throwable) {
+        val reason = formatShortError(cause)
         if (attempt > MAX_RECONNECT_ATTEMPTS) {
-            logE("ATV ${device.host}: gave up after $MAX_RECONNECT_ATTEMPTS reconnect attempts", cause)
-            _state.value = AndroidTvState.Error(cause.message ?: "ATV connection lost")
+            logE("ATV ${device.host}: gave up after $MAX_RECONNECT_ATTEMPTS reconnect attempts ($reason)", cause)
+            _state.value = AndroidTvState.Error(reason)
             // Tear down so a half-open socket doesn't keep firing onClose.
             readerJob?.cancel()
             runCatching { channel?.close() }
@@ -301,12 +313,12 @@ class AndroidTvSession(
         // gain since the user's already aware (the screen banner shows
         // the attempt counter).
         val delayMs = (1_000L shl (attempt - 1).coerceAtMost(3)).coerceAtMost(10_000L)
-        logW("scheduleReconnect attempt=$attempt delay=${delayMs}ms (cause: ${cause.message})")
-        _state.value = AndroidTvState.Reconnecting(attempt)
+        logW("scheduleReconnect attempt=$attempt delay=${delayMs}ms (cause: $reason)")
+        _state.value = AndroidTvState.Reconnecting(attempt, reason)
         delay(delayMs)
         if (manuallyClosed) return
         try {
-            attemptConnect(attempt)
+            attemptConnect(attempt, lastError = reason)
         } catch (e: CancellationException) {
             throw e
         } catch (t: Throwable) {
@@ -317,6 +329,29 @@ class AndroidTvSession(
             consecutiveFailures += 1
             scheduleReconnect(consecutiveFailures, t)
         }
+    }
+
+    private fun formatShortError(t: Throwable): String {
+        val root = generateSequence(t) { it.cause }.last()
+        val primary = if (root !== t && !root.message.isNullOrBlank() && t.javaClass != Throwable::class.java) {
+            root
+        } else {
+            t
+        }
+        val rawMsg = primary.message
+            ?.replace('\n', ' ')
+            ?.replace("Failure in SSL library, usually a protocol error", "")
+            ?.replace(Regex("\\s*\\(external/boringssl/[^)]*\\)"), "")
+            ?.replace(Regex("\\s+"), " ")
+            ?.trim()
+            .orEmpty()
+        val summary = if (primary.javaClass == Throwable::class.java && rawMsg.isNotEmpty()) {
+            rawMsg
+        } else {
+            val type = primary.javaClass.simpleName.ifBlank { "Error" }
+            if (rawMsg.isNotEmpty()) "$type: $rawMsg" else type
+        }
+        return if (summary.length > 180) summary.take(177) + "…" else summary
     }
 
     private suspend fun observeIncoming(ch: AndroidTvRemoteChannel) {
