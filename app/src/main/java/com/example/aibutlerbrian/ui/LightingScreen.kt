@@ -185,9 +185,10 @@ internal fun LightingScreen(
     fun toggleBulb(device: TuyaDevice, turnOn: Boolean) {
         val switchCode = device.switchCode
         if (switchCode == null) {
-            inlineError = "${device.name} does not expose a switch_led or switch_1 control."
+            inlineError = "${device.name} does not expose a supported power control (switch_led, switch_1, switch, or power)."
             return
         }
+        val commandValue = device.powerCommandValue(switchCode, turnOn)
         scope.launch {
             busyDeviceIds = busyDeviceIds + device.id
             inlineError = null
@@ -196,10 +197,11 @@ internal fun LightingScreen(
                     credentials = credentials,
                     deviceId = device.id,
                     switchCode = switchCode,
-                    isOn = turnOn
+                    isOn = turnOn,
+                    commandValue = commandValue
                 )
                 bulbs = bulbs.map { item ->
-                    if (item.id == device.id) item.withUpdatedStatus(switchCode, turnOn) else item
+                    if (item.id == device.id) item.withUpdatedStatus(switchCode, commandValue) else item
                 }
                 statusBanner = "${device.name} turned ${if (turnOn) "on" else "off"}."
             } catch (e: Exception) {
@@ -248,7 +250,7 @@ internal fun LightingScreen(
     fun setRoomPower(turnOn: Boolean) {
         val targets = currentRoomBulbs.filter { it.switchCode != null }
         if (targets.isEmpty()) {
-            statusBanner = "No controllable bulbs in ${selectedRoom.label}."
+            statusBanner = "No controllable lights in ${selectedRoom.label}."
             return
         }
         scope.launch {
@@ -260,26 +262,28 @@ internal fun LightingScreen(
                     targets.map { device ->
                         async {
                             val code = device.switchCode!!
+                            val commandValue = device.powerCommandValue(code, turnOn)
                             val outcome = runCatching {
                                 sharedTuyaClient.setDevicePower(
                                     credentials = credentials,
                                     deviceId = device.id,
                                     switchCode = code,
-                                    isOn = turnOn
+                                    isOn = turnOn,
+                                    commandValue = commandValue
                                 )
                             }
-                            Triple(device, code, outcome)
+                            Triple(device, code to commandValue, outcome)
                         }
                     }.awaitAll()
                 }
 
-                val succeededIds = results
+                val succeededById = results
                     .filter { it.third.isSuccess }
                     .associate { it.first.id to it.second }
-                if (succeededIds.isNotEmpty()) {
+                if (succeededById.isNotEmpty()) {
                     bulbs = bulbs.map { item ->
-                        val code = succeededIds[item.id]
-                        if (code != null) item.withUpdatedStatus(code, turnOn) else item
+                        val update = succeededById[item.id]
+                        if (update != null) item.withUpdatedStatus(update.first, update.second) else item
                     }
                 }
 
@@ -291,9 +295,9 @@ internal fun LightingScreen(
                 if (failures.isNotEmpty()) {
                     inlineError = failures.joinToString("\n")
                 }
-                if (succeededIds.isNotEmpty()) {
+                if (succeededById.isNotEmpty()) {
                     val action = if (turnOn) "on" else "off"
-                    statusBanner = "Turned $action ${succeededIds.size}/${targets.size} lights in ${selectedRoom.label}."
+                    statusBanner = "Turned $action ${succeededById.size}/${targets.size} lights in ${selectedRoom.label}."
                 }
             } finally {
                 isBulkCommandRunning = false
@@ -349,7 +353,7 @@ internal fun LightingScreen(
                     text = when {
                         !credentials.isConfigured -> "Tap ⚙ to configure Tuya EU"
                         isRefreshing -> "Syncing with Tuya Cloud…"
-                        else -> "Tuya Cloud EU • ${bulbs.size} bulbs, ${scenes.size} scenes"
+                        else -> "Tuya Cloud EU • ${bulbs.size} lights, ${scenes.size} scenes"
                     },
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
@@ -561,7 +565,7 @@ internal fun LightingScreen(
                     }
                 }
             } else {
-                // Smart Bulbs Section
+                // Lights & IR Devices Section
                 item(key = "bulbs_header") {
                     Row(
                         modifier = Modifier.fillMaxWidth(),
@@ -569,7 +573,7 @@ internal fun LightingScreen(
                         horizontalArrangement = Arrangement.SpaceBetween
                     ) {
                         Text(
-                            text = "Smart Bulbs — ${selectedRoom.label}",
+                            text = "Lights — ${selectedRoom.label}",
                             style = MaterialTheme.typography.titleMedium,
                             fontWeight = FontWeight.Bold
                         )
@@ -588,9 +592,9 @@ internal fun LightingScreen(
                             text = when {
                                 isRefreshing && !hasLoadedOnce -> "Loading Tuya devices…"
                                 otherRoomCount > 0 ->
-                                    "No bulbs assigned to ${selectedRoom.label}. Check ${selectedRoom.other().label} ($otherRoomCount) to reassign bulbs here."
+                                    "No lights assigned to ${selectedRoom.label}. Check ${selectedRoom.other().label} ($otherRoomCount) to reassign lights here."
                                 else ->
-                                    "No controllable Tuya bulbs found. Tap ↻ to refresh or check your User UID in ⚙ Settings."
+                                    "No controllable Tuya lights found. Tap ↻ to refresh or check your User UID in ⚙ Settings."
                             }
                         )
                     }
@@ -785,6 +789,9 @@ private fun BulbControlCard(
                         )
                         val stateSummary = buildString {
                             append(if (device.online) "Online" else "Offline")
+                            if (device.isIrLightDevice) {
+                                append(" • IR")
+                            }
                             append(" • ")
                             append(if (device.isOn) "On" else "Off")
                             if (device.brightnessCode != null) {

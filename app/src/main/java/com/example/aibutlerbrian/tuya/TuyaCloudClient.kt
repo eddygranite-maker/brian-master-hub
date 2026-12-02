@@ -39,42 +39,107 @@ data class TuyaCommand(
     val value: Any
 )
 
+data class TuyaDeviceFunction(
+    val code: String,
+    val type: String = "",
+    val values: String = ""
+)
+
 data class TuyaDevice(
     val id: String,
     val name: String,
     val category: String,
     val productName: String,
     val online: Boolean,
-    val status: List<TuyaStatusItem>
+    val status: List<TuyaStatusItem>,
+    val functions: List<TuyaDeviceFunction> = emptyList(),
+    val isSubDevice: Boolean = false
 ) {
-    val switchCode: String?
-        get() {
-            val codes = status.map { it.code }.toSet()
-            return when {
-                "switch_led" in codes -> "switch_led"
-                "switch_1" in codes -> "switch_1"
-                "switch" in codes -> "switch"
-                else -> status.firstOrNull {
-                    it.code.startsWith("switch") && it.value is Boolean
-                }?.code ?: if (category in LIGHT_CATEGORIES) "switch_led" else null
+    val explicitSwitchCode: String?
+        get() = findSwitchCodeInFunctions() ?: findSwitchCodeInStatus()
+
+    private fun findSwitchCodeInFunctions(): String? {
+        for (preferred in PREFERRED_POWER_CODES) {
+            functions.firstOrNull { it.code.equals(preferred, ignoreCase = true) }?.let {
+                return it.code
             }
         }
+        return functions.firstOrNull { fn ->
+            val lower = fn.code.lowercase(Locale.UK)
+            (lower.startsWith("switch") || lower == "power_switch") &&
+                (fn.type.isBlank() || fn.type.equals("Boolean", ignoreCase = true))
+        }?.code ?: functions.firstOrNull { fn ->
+            val lower = fn.code.lowercase(Locale.UK)
+            lower.startsWith("switch") || lower == "power_switch"
+        }?.code
+    }
+
+    private fun findSwitchCodeInStatus(): String? {
+        for (preferred in PREFERRED_POWER_CODES) {
+            status.firstOrNull { it.code.equals(preferred, ignoreCase = true) }?.let {
+                return it.code
+            }
+        }
+        return status.firstOrNull {
+            it.code.startsWith("switch", ignoreCase = true) && it.value is Boolean
+        }?.code
+    }
+
+    val isRawHub: Boolean
+        get() {
+            if (isSubDevice) return false
+            return category.lowercase(Locale.UK) in RAW_HUB_CATEGORIES
+        }
+
+    private val isNonLightAppliance: Boolean
+        get() = category.lowercase(Locale.UK) in NON_LIGHT_APPLIANCE_CATEGORIES
+
+    val isIrLightDevice: Boolean
+        get() {
+            if (isRawHub || isNonLightAppliance) return false
+            val cat = category.lowercase(Locale.UK)
+            if (cat in IR_LIGHT_CATEGORIES) return true
+            if (cat.startsWith("infrared_") || cat.startsWith("ir_")) return true
+            if (isSubDevice && cat !in LIGHT_CATEGORIES) return true
+            return false
+        }
+
+    val switchCode: String?
+        get() = explicitSwitchCode ?: when {
+            category.lowercase(Locale.UK) in LIGHT_CATEGORIES -> "switch_led"
+            isIrLightDevice -> "power"
+            else -> null
+        }
+
+    fun powerCommandValue(code: String, turnOn: Boolean): Any {
+        val fn = functions.firstOrNull { it.code.equals(code, ignoreCase = true) }
+            ?: return turnOn
+        return when (fn.type.lowercase(Locale.UK)) {
+            "boolean", "" -> turnOn
+            "integer" -> if (turnOn) 1 else 0
+            "enum", "string" -> resolveEnumPowerValue(fn.values, turnOn) ?: turnOn
+            else -> turnOn
+        }
+    }
 
     val isOn: Boolean
         get() {
             val code = switchCode ?: return false
-            val raw = status.firstOrNull { it.code == code }?.value
+            val raw = status.firstOrNull { it.code.equals(code, ignoreCase = true) }?.value
             return when (raw) {
                 is Boolean -> raw
                 is Number -> raw.toInt() != 0
-                is String -> raw.equals("true", ignoreCase = true) || raw == "1"
+                is String -> raw.equals("true", ignoreCase = true) ||
+                    raw.equals("on", ignoreCase = true) ||
+                    raw.equals("power_on", ignoreCase = true) ||
+                    raw == "1"
                 else -> false
             }
         }
 
     val brightnessCode: String?
         get() {
-            val codes = status.map { it.code }.toSet()
+            val codes = (functions.map { it.code } + status.map { it.code }).toSet()
             return when {
                 "bright_value_v2" in codes -> "bright_value_v2"
                 "bright_value" in codes -> "bright_value"
@@ -94,11 +159,19 @@ data class TuyaDevice(
         }
 
     val brightnessRange: IntRange
-        get() = when {
-            brightnessCode == "bright_value_v2" -> 10..1000
-            (brightnessRaw ?: 0) > 255 -> 10..1000
-            brightnessCode == "bright_value" -> 25..255
-            else -> 10..1000
+        get() {
+            val code = brightnessCode
+            if (code != null) {
+                val fn = functions.firstOrNull { it.code == code }
+                val parsedRange = parseIntegerRange(fn?.values.orEmpty())
+                if (parsedRange != null) return parsedRange
+            }
+            return when {
+                code == "bright_value_v2" -> 10..1000
+                (brightnessRaw ?: 0) > 255 -> 10..1000
+                code == "bright_value" -> 25..255
+                else -> 10..1000
+            }
         }
 
     val brightnessPercent: Int
@@ -119,13 +192,18 @@ data class TuyaDevice(
     }
 
     val isControllableLight: Boolean
-        get() = category in LIGHT_CATEGORIES ||
-            switchCode != null ||
-            brightnessCode != null
+        get() {
+            if (isNonLightAppliance) return false
+            if (isRawHub) return explicitSwitchCode != null
+            return category.lowercase(Locale.UK) in LIGHT_CATEGORIES ||
+                isIrLightDevice ||
+                explicitSwitchCode != null ||
+                brightnessCode != null
+        }
 
     fun withUpdatedStatus(code: String, value: Any): TuyaDevice {
         val updated = status.toMutableList()
-        val idx = updated.indexOfFirst { it.code == code }
+        val idx = updated.indexOfFirst { it.code.equals(code, ignoreCase = true) }
         if (idx >= 0) {
             updated[idx] = TuyaStatusItem(code, value)
         } else {
@@ -135,6 +213,13 @@ data class TuyaDevice(
     }
 
     companion object {
+        val PREFERRED_POWER_CODES = listOf(
+            "switch_led",
+            "switch_1",
+            "switch",
+            "power"
+        )
+
         val LIGHT_CATEGORIES = setOf(
             "dj",    // Light source / smart bulb
             "dd",    // Light strip
@@ -149,6 +234,76 @@ data class TuyaDevice(
             "syd",   // Spotlight
             "jsq"    // Light controller
         )
+
+        val IR_LIGHT_CATEGORIES = setOf(
+            "infrared_light",
+            "infrared_lamp",
+            "infrared_diy",
+            "ir_light",
+            "qt",    // Other / DIY virtual IR device
+            "ykq"    // Virtual IR remote light
+        )
+
+        val RAW_HUB_CATEGORIES = setOf(
+            "wnykq", // Universal IR remote hub (raw spot controller)
+            "wg2",   // Gateway / hub
+            "wfcon"  // Wi-Fi connector / bridge
+        )
+
+        val NON_LIGHT_APPLIANCE_CATEGORIES = setOf(
+            "hwkt",               // IR air conditioner
+            "infrared_ac",        // IR air conditioner
+            "infrared_tv",        // IR television
+            "infrared_stb",       // IR set-top box
+            "infrared_fan",       // IR fan
+            "infrared_dvd",       // IR DVD player
+            "infrared_projector", // IR projector
+            "infrared_audio",     // IR audio
+            "infrared_air_purifier",
+            "infrared_water_heater",
+            "kt"                  // Air conditioner
+        )
+
+        private fun resolveEnumPowerValue(valuesJson: String, turnOn: Boolean): String? {
+            if (valuesJson.isBlank()) return null
+            val range = try {
+                JSONObject(valuesJson).optJSONArray("range")
+            } catch (_: Exception) {
+                null
+            } ?: return null
+            val candidates = buildList {
+                for (i in 0 until range.length()) {
+                    val v = range.optString(i).trim()
+                    if (v.isNotEmpty()) add(v)
+                }
+            }
+            if (candidates.isEmpty()) return null
+            val preferredTargets = if (turnOn) {
+                listOf("on", "power_on", "turn_on", "open", "true", "1")
+            } else {
+                listOf("off", "power_off", "turn_off", "close", "false", "0")
+            }
+            for (target in preferredTargets) {
+                candidates.firstOrNull { it.equals(target, ignoreCase = true) }?.let { return it }
+            }
+            return if (candidates.size == 1) candidates.first() else null
+        }
+
+        private fun parseIntegerRange(valuesJson: String): IntRange? {
+            if (valuesJson.isBlank()) return null
+            return try {
+                val obj = JSONObject(valuesJson)
+                if (obj.has("min") && obj.has("max")) {
+                    val min = obj.optInt("min")
+                    val max = obj.optInt("max")
+                    if (max > min) min..max else null
+                } else {
+                    null
+                }
+            } catch (_: Exception) {
+                null
+            }
+        }
     }
 }
 
@@ -157,18 +312,12 @@ data class TuyaHome(
     val name: String
 )
 
-enum class TuyaSceneApiVersion {
-    V2,
-    V1
-}
-
 data class TuyaScene(
     val id: String,
     val name: String,
     val homeId: String,
     val homeName: String,
-    val enabled: Boolean,
-    val apiVersion: TuyaSceneApiVersion
+    val enabled: Boolean
 )
 
 data class TuyaConnectionTestResult(
@@ -253,7 +402,8 @@ class TuyaCloudClient(
 
     suspend fun getUserDevices(
         credentials: TuyaCredentials,
-        refreshStatuses: Boolean = true
+        refreshStatuses: Boolean = true,
+        fetchFunctions: Boolean = true
     ): List<TuyaDevice> {
         requireCredentials(credentials, requireUid = true)
         val path = "/v1.0/users/${credentials.userUid}/devices"
@@ -275,33 +425,40 @@ class TuyaCloudClient(
                         category = obj.optString("category"),
                         productName = obj.optString("product_name"),
                         online = obj.optBoolean("online", false),
-                        status = parseStatusArray(obj.optJSONArray("status"))
+                        status = parseStatusArray(obj.optJSONArray("status")),
+                        isSubDevice = obj.optBoolean("sub", false)
                     )
                 )
             }
         }
 
-        if (!refreshStatuses || rawDevices.isEmpty()) {
+        if ((!refreshStatuses && !fetchFunctions) || rawDevices.isEmpty()) {
             return rawDevices
         }
 
         return coroutineScope {
             rawDevices.map { device ->
                 async {
-                    if (device.category in NON_LIGHT_HUB_CATEGORIES && device.switchCode == null) {
-                        device
-                    } else {
-                        try {
-                            val liveStatus = getDeviceStatus(credentials, device.id)
-                            if (liveStatus.isNotEmpty()) {
-                                device.copy(status = liveStatus)
-                            } else {
-                                device
-                            }
-                        } catch (_: Exception) {
-                            device
+                    val functionsDeferred = if (fetchFunctions) {
+                        async {
+                            runCatching { getDeviceFunctions(credentials, device.id) }.getOrNull()
                         }
+                    } else {
+                        null
                     }
+                    val statusDeferred = if (refreshStatuses) {
+                        async {
+                            runCatching { getDeviceStatus(credentials, device.id) }.getOrNull()
+                        }
+                    } else {
+                        null
+                    }
+                    val liveFunctions = functionsDeferred?.await()
+                    val liveStatus = statusDeferred?.await()
+                    device.copy(
+                        status = if (!liveStatus.isNullOrEmpty()) liveStatus else device.status,
+                        functions = liveFunctions ?: device.functions
+                    )
                 }
             }.awaitAll()
         }
@@ -319,6 +476,20 @@ class TuyaCloudClient(
         )
         val statusArray = extractArray(root.opt("result"), "status", "list")
         return parseStatusArray(statusArray)
+    }
+
+    suspend fun getDeviceFunctions(
+        credentials: TuyaCredentials,
+        deviceId: String
+    ): List<TuyaDeviceFunction> {
+        requireCredentials(credentials, requireUid = false)
+        val root = executeAuthorizedRequest(
+            method = "GET",
+            path = "/v1.0/iot-03/devices/$deviceId/functions",
+            credentials = credentials
+        )
+        val functionsArray = extractArray(root.opt("result"), "functions", "list")
+        return parseFunctionsArray(functionsArray)
     }
 
     suspend fun sendDeviceCommands(
@@ -349,11 +520,12 @@ class TuyaCloudClient(
         credentials: TuyaCredentials,
         deviceId: String,
         switchCode: String,
-        isOn: Boolean
+        isOn: Boolean,
+        commandValue: Any = isOn
     ): Boolean = sendDeviceCommands(
         credentials = credentials,
         deviceId = deviceId,
-        commands = listOf(TuyaCommand(code = switchCode, value = isOn))
+        commands = listOf(TuyaCommand(code = switchCode, value = commandValue))
     )
 
     suspend fun setDeviceBrightness(
@@ -412,74 +584,25 @@ class TuyaCloudClient(
         var lastError: TuyaApiException? = null
 
         for (home in homes) {
-            val v2Result = runCatching {
-                listScenesV2(credentials, home)
+            val result = runCatching {
+                listHomeScenes(credentials, home)
             }
-            val v2Scenes = v2Result.getOrNull().orEmpty()
-            v2Scenes.forEach { scene -> allScenes.putIfAbsent(scene.id, scene) }
-
-            if (v2Scenes.isEmpty()) {
-                val v1Result = runCatching {
-                    listScenesV1(credentials, home)
-                }
-                v1Result.getOrNull().orEmpty().forEach { scene ->
-                    allScenes.putIfAbsent(scene.id, scene)
-                }
-                if (v2Result.isFailure && v1Result.isFailure) {
-                    lastError = (v2Result.exceptionOrNull() as? TuyaApiException)
-                        ?: (v1Result.exceptionOrNull() as? TuyaApiException)
+            result.onSuccess { homeScenes ->
+                homeScenes.forEach { scene -> allScenes.putIfAbsent(scene.id, scene) }
+            }.onFailure { err ->
+                if (err is TuyaApiException) {
+                    lastError = err
                 }
             }
         }
 
         if (allScenes.isEmpty() && lastError != null) {
-            throw lastError
+            throw lastError!!
         }
         return allScenes.values.toList()
     }
 
-    private suspend fun listScenesV2(
-        credentials: TuyaCredentials,
-        home: TuyaHome
-    ): List<TuyaScene> {
-        val root = executeAuthorizedRequest(
-            method = "GET",
-            path = "/v2.0/cloud/scene/rule",
-            queryParams = mapOf(
-                "space_id" to home.homeId,
-                "type" to "scene"
-            ),
-            credentials = credentials
-        )
-        val list = extractArray(root.opt("result"), "list", "rules", "scenes")
-        return buildList {
-            for (index in 0 until list.length()) {
-                val obj = list.optJSONObject(index) ?: continue
-                val type = obj.optString("type").lowercase(Locale.UK)
-                if (type.isNotBlank() && type != "scene") continue
-                val id = obj.optString("id").ifBlank { obj.optString("rule_id") }.trim()
-                if (id.isEmpty()) continue
-                val statusStr = obj.optString("status")
-                val enabled = when {
-                    obj.has("enabled") -> obj.optBoolean("enabled", true)
-                    statusStr.isNotBlank() -> statusStr == "enable" || statusStr == "1" || statusStr == "true"
-                    else -> true
-                }
-                add(
-                    TuyaScene(
-                        id = id,
-                        name = obj.optString("name").ifBlank { "Scene $id" },
-                        homeId = home.homeId,
-                        homeName = home.name,
-                        enabled = enabled,
-                        apiVersion = TuyaSceneApiVersion.V2
-                    )
-                )
-            }
-        }
-    }
-
-    private suspend fun listScenesV1(
+    private suspend fun listHomeScenes(
         credentials: TuyaCredentials,
         home: TuyaHome
     ): List<TuyaScene> {
@@ -506,8 +629,7 @@ class TuyaCloudClient(
                         name = obj.optString("name").ifBlank { "Scene $id" },
                         homeId = home.homeId,
                         homeName = home.name,
-                        enabled = enabled,
-                        apiVersion = TuyaSceneApiVersion.V1
+                        enabled = enabled
                     )
                 )
             }
@@ -519,58 +641,17 @@ class TuyaCloudClient(
         scene: TuyaScene
     ): Boolean {
         requireCredentials(credentials, requireUid = false)
-        return when (scene.apiVersion) {
-            TuyaSceneApiVersion.V2 -> {
-                try {
-                    triggerSceneV2(credentials, scene.id)
-                } catch (v2Error: TuyaApiException) {
-                    if (scene.homeId.isNotBlank()) {
-                        try {
-                            triggerSceneV1(credentials, scene.homeId, scene.id)
-                        } catch (_: Exception) {
-                            throw v2Error
-                        }
-                    } else {
-                        throw v2Error
-                    }
-                }
-            }
-
-            TuyaSceneApiVersion.V1 -> {
-                try {
-                    triggerSceneV1(credentials, scene.homeId, scene.id)
-                } catch (v1Error: TuyaApiException) {
-                    try {
-                        triggerSceneV2(credentials, scene.id)
-                    } catch (_: Exception) {
-                        throw v1Error
-                    }
-                }
-            }
+        if (scene.homeId.isBlank()) {
+            throw TuyaApiException(
+                code = null,
+                tuyaMessage = "Missing home_id for scene ${scene.id}",
+                endpoint = "/v1.0/homes/{home_id}/scenes/${scene.id}/trigger",
+                message = "Cannot trigger scene \"${scene.name}\": missing Tuya home ID."
+            )
         }
-    }
-
-    private suspend fun triggerSceneV2(
-        credentials: TuyaCredentials,
-        ruleId: String
-    ): Boolean {
         val root = executeAuthorizedRequest(
             method = "POST",
-            path = "/v2.0/cloud/scene/rule/$ruleId/actions/trigger",
-            body = "",
-            credentials = credentials
-        )
-        return root.optBoolean("result", true)
-    }
-
-    private suspend fun triggerSceneV1(
-        credentials: TuyaCredentials,
-        homeId: String,
-        sceneId: String
-    ): Boolean {
-        val root = executeAuthorizedRequest(
-            method = "POST",
-            path = "/v1.0/homes/$homeId/scenes/$sceneId/trigger",
+            path = "/v1.0/homes/${scene.homeId}/scenes/${scene.id}/trigger",
             body = "",
             credentials = credentials
         )
@@ -769,6 +850,25 @@ class TuyaCloudClient(
         }
     }
 
+    private fun parseFunctionsArray(array: JSONArray?): List<TuyaDeviceFunction> {
+        if (array == null) return emptyList()
+        return buildList {
+            for (index in 0 until array.length()) {
+                val item = array.optJSONObject(index) ?: continue
+                val code = item.optString("code").trim()
+                if (code.isNotEmpty()) {
+                    add(
+                        TuyaDeviceFunction(
+                            code = code,
+                            type = item.optString("type").trim(),
+                            values = item.optString("values").trim()
+                        )
+                    )
+                }
+            }
+        }
+    }
+
     private fun extractArray(result: Any?, vararg candidateKeys: String): JSONArray = when (result) {
         is JSONArray -> result
         is JSONObject -> {
@@ -793,12 +893,6 @@ class TuyaCloudClient(
         private const val TUYA_ERR_TOKEN_EXPIRED = 1011
 
         private val JSON_MEDIA_TYPE = "application/json; charset=utf-8".toMediaType()
-
-        private val NON_LIGHT_HUB_CATEGORIES = setOf(
-            "wnykq", // Universal IR remote hub
-            "wg2",   // Gateway / hub
-            "hwkt"   // IR air conditioner
-        )
 
         private val defaultHttpClient: OkHttpClient by lazy {
             OkHttpClient.Builder()
