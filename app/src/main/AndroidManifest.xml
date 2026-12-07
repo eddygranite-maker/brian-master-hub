@@ -23,6 +23,9 @@
             <action android:name="android.intent.action.MAIN" />
             <category android:name="android.intent.category.LAUNCHER" />
         </intent>
+        <intent>
+            <action android:name="android.speech.RecognitionService" />
+        </intent>
         <package android:name="com.openai.chatgpt" />
         <package android:name="ai.perplexity.app.android" />
         <package android:name="tech.butterfly.app" />

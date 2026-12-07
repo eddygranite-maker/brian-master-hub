@@ -9,6 +9,7 @@ import android.content.pm.PackageManager
 import android.os.Bundle
 import android.provider.CalendarContract
 import android.speech.RecognizerIntent
+import android.util.Log
 import android.widget.Toast
 import androidx.activity.ComponentActivity
 import androidx.core.app.ActivityCompat
@@ -89,6 +90,19 @@ class VoiceCommandActivity : ComponentActivity() {
     }
 
     private fun processSpokenCommand(spoken: String) {
+        Log.d(BrianVoiceCommandRouter.TAG, "VoiceCommandActivity received: '$spoken'")
+
+        if (BrianVoiceCommandRouter.matchIntent(spoken) != null) {
+            lifecycleScope.launch {
+                val routed = BrianVoiceCommandRouter.route(this@VoiceCommandActivity, spoken)
+                if (routed != null) {
+                    showResult(routed.message)
+                }
+                finishAndResume()
+            }
+            return
+        }
+
         parseShoppingCommand(spoken)?.let { command ->
             val count = addShoppingItems(this, command)
             val result = if (count == 1) {
