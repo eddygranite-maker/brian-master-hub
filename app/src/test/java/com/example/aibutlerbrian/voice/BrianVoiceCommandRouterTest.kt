@@ -1,7 +1,12 @@
 package com.example.aibutlerbrian.voice
 
+import com.example.aibutlerbrian.androidtv.AndroidTvKey
+import com.example.aibutlerbrian.tuya.LightingRoom
+import com.example.aibutlerbrian.tuya.TuyaIrKey
+import com.example.aibutlerbrian.tuya.TuyaIrRemoteInfo
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class BrianVoiceCommandRouterTest {
@@ -17,8 +22,8 @@ class BrianVoiceCommandRouterTest {
     fun matchesCinemaOffPhrases() {
         assertEquals(BrianVoiceIntent.CINEMA_OFF, BrianVoiceCommandRouter.matchIntent("cinema off"))
         assertEquals(BrianVoiceIntent.CINEMA_OFF, BrianVoiceCommandRouter.matchIntent("Cinema Mode Off"))
-        assertEquals(BrianVoiceIntent.CINEMA_OFF, BrianVoiceCommandRouter.matchIntent("lights on"))
-        assertEquals(BrianVoiceIntent.CINEMA_OFF, BrianVoiceCommandRouter.matchIntent("Turn lights on please"))
+        assertEquals(BrianVoiceIntent.CINEMA_OFF, BrianVoiceCommandRouter.matchIntent("exit cinema"))
+        assertEquals(BrianVoiceIntent.CINEMA_OFF, BrianVoiceCommandRouter.matchIntent("turn off cinema mode"))
     }
 
     @Test
@@ -30,16 +35,121 @@ class BrianVoiceCommandRouterTest {
     }
 
     @Test
-    fun matchesTvOffPhrases() {
-        assertEquals(BrianVoiceIntent.TV_OFF, BrianVoiceCommandRouter.matchIntent("tv off"))
-        assertEquals(BrianVoiceIntent.TV_OFF, BrianVoiceCommandRouter.matchIntent("TV Off"))
-        assertEquals(BrianVoiceIntent.TV_OFF, BrianVoiceCommandRouter.matchIntent("turn off the tv"))
-        assertEquals(BrianVoiceIntent.TV_OFF, BrianVoiceCommandRouter.matchIntent("turn the tv off"))
+    fun matchesAllLightsPhrases() {
+        assertEquals(BrianVoiceCommand.AllLights(turnOn = true), BrianVoiceCommandRouter.matchCommand("lights on"))
+        assertEquals(BrianVoiceCommand.AllLights(turnOn = true), BrianVoiceCommandRouter.matchCommand("Turn lights on please"))
+        assertEquals(BrianVoiceCommand.AllLights(turnOn = true), BrianVoiceCommandRouter.matchCommand("turn on all lights"))
+        assertEquals(BrianVoiceCommand.AllLights(turnOn = true), BrianVoiceCommandRouter.matchCommand("Hey Brian, turn on all the lights"))
+        assertEquals(BrianVoiceCommand.AllLights(turnOn = false), BrianVoiceCommandRouter.matchCommand("lights off"))
+        assertEquals(BrianVoiceCommand.AllLights(turnOn = false), BrianVoiceCommandRouter.matchCommand("turn off all lights"))
+        assertEquals(BrianVoiceCommand.AllLights(turnOn = false), BrianVoiceCommandRouter.matchCommand("switch all lights off"))
+    }
+
+    @Test
+    fun matchesNamedLightsAndGroups() {
+        assertEquals(
+            BrianVoiceCommand.LightDevice(targetName = "spots", turnOn = false),
+            BrianVoiceCommandRouter.matchCommand("turn off spots")
+        )
+        assertEquals(
+            BrianVoiceCommand.LightDevice(targetName = "spot", turnOn = true),
+            BrianVoiceCommandRouter.matchCommand("turn on spot")
+        )
+        assertEquals(
+            BrianVoiceCommand.LightDevice(targetName = "spots", turnOn = false),
+            BrianVoiceCommandRouter.matchCommand("Hey Brian, spots off please")
+        )
+        assertEquals(
+            BrianVoiceCommand.LightDevice(targetName = "little lamp", turnOn = true),
+            BrianVoiceCommandRouter.matchCommand("turn the little lamp on")
+        )
+        assertEquals(
+            BrianVoiceCommand.LightDevice(targetName = "bedroom lights", turnOn = false),
+            BrianVoiceCommandRouter.matchCommand("turn off bedroom lights")
+        )
+        assertEquals(
+            LightingRoom.BEDROOM,
+            BrianVoiceCommandRouter.resolveRoomGroupQuery("bedroom lights")
+        )
+        assertEquals(
+            LightingRoom.LIVING_ROOM,
+            BrianVoiceCommandRouter.resolveRoomGroupQuery("living room lights")
+        )
+    }
+
+    @Test
+    fun scoresSyncedLightNamesFlexibly() {
+        assertTrue(BrianVoiceCommandRouter.matchLightDeviceScore("spots", "Spots") >= 95)
+        assertTrue(BrianVoiceCommandRouter.matchLightDeviceScore("spot", "Spots") >= 95)
+        assertTrue(BrianVoiceCommandRouter.matchLightDeviceScore("spots", "Spot 1") >= 85)
+        assertTrue(BrianVoiceCommandRouter.matchLightDeviceScore("spotlights", "Spots") >= 65)
+        assertTrue(BrianVoiceCommandRouter.matchLightDeviceScore("little lamp", "Little Lamp") >= 95)
+        assertEquals(0, BrianVoiceCommandRouter.matchLightDeviceScore("spots", "Kitchen Strip"))
+    }
+
+    @Test
+    fun matchesTvPowerAndChannelsForTuyaIr() {
+        assertEquals(BrianVoiceCommand.TvPower(turnOn = false), BrianVoiceCommandRouter.matchCommand("tv off"))
+        assertEquals(BrianVoiceCommand.TvPower(turnOn = false), BrianVoiceCommandRouter.matchCommand("TV Off"))
+        assertEquals(BrianVoiceCommand.TvPower(turnOn = false), BrianVoiceCommandRouter.matchCommand("turn off the tv"))
+        assertEquals(BrianVoiceCommand.TvPower(turnOn = false), BrianVoiceCommandRouter.matchCommand("turn the tv off"))
+        assertEquals(BrianVoiceCommand.TvPower(turnOn = true), BrianVoiceCommandRouter.matchCommand("tv on"))
+        assertEquals(BrianVoiceCommand.TvPower(turnOn = true), BrianVoiceCommandRouter.matchCommand("turn on the tv"))
+        assertEquals(BrianVoiceCommand.TvChannelStep(up = true), BrianVoiceCommandRouter.matchCommand("channel up"))
+        assertEquals(BrianVoiceCommand.TvChannelStep(up = true), BrianVoiceCommandRouter.matchCommand("next channel"))
+        assertEquals(BrianVoiceCommand.TvChannelStep(up = false), BrianVoiceCommandRouter.matchCommand("channel down"))
+        assertEquals(BrianVoiceCommand.TvChannelStep(up = false), BrianVoiceCommandRouter.matchCommand("previous channel"))
+    }
+
+    @Test
+    fun resolvesTuyaIrChannelKeys() {
+        val remote = TuyaIrRemoteInfo(
+            infraredId = "hub1",
+            categoryId = 2,
+            remoteIndex = 100,
+            keys = listOf(
+                TuyaIrKey(key = "Power", keyId = 1, keyName = "Power"),
+                TuyaIrKey(key = "Vol+", keyId = 2, keyName = "Volume Up"),
+                TuyaIrKey(key = "CH+", keyId = 3, keyName = "CH+"),
+                TuyaIrKey(key = "CH-", keyId = 4, keyName = "CH-"),
+            )
+        )
+        assertEquals("CH+", remote.resolveChannelKey(up = true)?.key)
+        assertEquals("CH-", remote.resolveChannelKey(up = false)?.key)
+    }
+
+    @Test
+    fun matchesAndroidTvNumbersVolumeMuteAndNav() {
+        assertEquals(BrianVoiceCommand.TvChannelNumber("101"), BrianVoiceCommandRouter.matchCommand("channel 101"))
+        assertEquals(BrianVoiceCommand.TvChannelNumber("4"), BrianVoiceCommandRouter.matchCommand("channel four"))
+        assertEquals(BrianVoiceCommand.TvChannelNumber("101"), BrianVoiceCommandRouter.matchCommand("go to channel one zero one"))
+        assertEquals(BrianVoiceCommand.TvVolume(up = true, steps = 1), BrianVoiceCommandRouter.matchCommand("volume up"))
+        assertEquals(BrianVoiceCommand.TvVolume(up = false, steps = 3), BrianVoiceCommandRouter.matchCommand("turn the volume down by 3"))
+        assertEquals(BrianVoiceCommand.TvMute, BrianVoiceCommandRouter.matchCommand("mute the tv"))
+        assertEquals(BrianVoiceCommand.TvNav(AndroidTvKey.DPadLeft, "Left"), BrianVoiceCommandRouter.matchCommand("tv left"))
+        assertEquals(BrianVoiceCommand.TvNav(AndroidTvKey.DPadCenter, "OK"), BrianVoiceCommandRouter.matchCommand("press ok"))
+        assertEquals(BrianVoiceCommand.TvNav(AndroidTvKey.Back, "Back"), BrianVoiceCommandRouter.matchCommand("go back"))
+        assertEquals(BrianVoiceCommand.TvNav(AndroidTvKey.Home, "Home"), BrianVoiceCommandRouter.matchCommand("tv home"))
+    }
+
+    @Test
+    fun matchesDiscoveryPlusAppLaunch() {
+        val expected = BrianVoiceCommand.TvAppLaunch(
+            appLabel = "discovery+",
+            launchTarget = BrianVoiceCommandRouter.DISCOVERY_PLUS_PACKAGE,
+        )
+        assertEquals("com.discovery.dplay", expected.launchTarget)
+        assertEquals(expected, BrianVoiceCommandRouter.matchCommand("open Discovery Plus"))
+        assertEquals(expected, BrianVoiceCommandRouter.matchCommand("open discovery+"))
+        assertEquals(expected, BrianVoiceCommandRouter.matchCommand("discovery+"))
+        assertEquals(expected, BrianVoiceCommandRouter.matchCommand("Hey Brian, launch discovery plus on the TV"))
     }
 
     @Test
     fun returnsNullForUnmatchedPhrases() {
         assertNull(BrianVoiceCommandRouter.matchIntent(""))
         assertNull(BrianVoiceCommandRouter.matchIntent("what is the weather"))
+        assertNull(BrianVoiceCommandRouter.matchIntent("what is on tv"))
+        assertNull(BrianVoiceCommandRouter.matchIntent("add milk to food shopping"))
     }
 }

@@ -1,5 +1,6 @@
 package com.example.aibutlerbrian.tuya
 
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
@@ -99,6 +100,62 @@ data class TuyaIrRemoteInfo(
         }?.let { return it }
 
         return keys.firstOrNull()
+    }
+
+    fun resolveChannelKey(up: Boolean): TuyaIrKey? {
+        if (keys.isEmpty()) return null
+
+        fun normalizeKeyToken(raw: String): String = raw
+            .lowercase(Locale.UK)
+            .replace("+", "plus")
+            .replace("-", "minus")
+            .replace(Regex("[^a-z0-9\\u4e00-\\u9fa5]+"), "")
+
+        fun normalizedCandidates(k: TuyaIrKey): List<String> =
+            listOf(k.key, k.keyName)
+                .map(::normalizeKeyToken)
+                .filter { it.isNotEmpty() }
+
+        val exactTargets = if (up) {
+            listOf(
+                "channelup", "channelplus", "chup", "chplus", "progup", "progplus",
+                "programup", "programplus", "pup", "pplus", "keychannelup", "频道plus", "频道加"
+            )
+        } else {
+            listOf(
+                "channeldown", "channelminus", "chdown", "chminus", "progdown", "progminus",
+                "programdown", "programminus", "pdown", "pminus", "keychanneldown", "频道minus", "频道减"
+            )
+        }
+
+        for (target in exactTargets) {
+            keys.firstOrNull { item ->
+                normalizedCandidates(item).any { it == target }
+            }?.let { return it }
+        }
+
+        val dirTokens = if (up) {
+            listOf("up", "plus", "next", "add", "加")
+        } else {
+            listOf("down", "minus", "prev", "sub", "减")
+        }
+        val forbiddenTokens = if (up) {
+            listOf("down", "minus", "prev", "vol")
+        } else {
+            listOf("up", "plus", "next", "vol")
+        }
+
+        return keys.firstOrNull { item ->
+            normalizedCandidates(item).any { cand ->
+                val isChannel = cand.contains("channel") ||
+                    cand.startsWith("ch") ||
+                    cand.contains("prog") ||
+                    cand.contains("频道")
+                val hasDir = dirTokens.any { cand.contains(it) }
+                val hasForbidden = forbiddenTokens.any { cand.contains(it) }
+                isChannel && hasDir && !hasForbidden
+            }
+        }
     }
 }
 
@@ -660,7 +717,8 @@ class TuyaCloudClient(
         remoteId: String,
         categoryId: Int?,
         remoteIndex: Int?,
-        irKey: TuyaIrKey?
+        irKey: TuyaIrKey?,
+        fallbackKey: String = "Power"
     ): Boolean {
         requireCredentials(credentials, requireUid = false)
         val path = "/v2.0/infrareds/$infraredId/remotes/$remoteId/command"
@@ -682,7 +740,7 @@ class TuyaCloudClient(
                 payloadObj.put("key", irKey.keyName)
             }
         } else {
-            payloadObj.put("key", "Power")
+            payloadObj.put("key", fallbackKey)
         }
 
         val root = executeAuthorizedRequest(
@@ -776,6 +834,135 @@ class TuyaCloudClient(
             isOn = turnOn,
             commandValue = commandValue
         )
+    }
+
+    private data class ResolvedTvIrTarget(
+        val hubId: String,
+        val tvRemote: TuyaDevice,
+        val remoteInfo: TuyaIrRemoteInfo?,
+    )
+
+    private suspend fun findTvIrTarget(credentials: TuyaCredentials): ResolvedTvIrTarget {
+        requireCredentials(credentials, requireUid = true)
+        val path = "/v1.0/users/${credentials.userUid}/devices"
+        val root = executeAuthorizedRequest(
+            method = "GET",
+            path = path,
+            credentials = credentials
+        )
+        val devicesArray = extractArray(root.opt("result"), "list", "devices")
+        val rawDevices = buildList {
+            for (index in 0 until devicesArray.length()) {
+                val obj = devicesArray.optJSONObject(index) ?: continue
+                val id = obj.optString("id").trim()
+                if (id.isEmpty()) continue
+                val gatewayId = obj.optString("gateway_id")
+                    .ifBlank { obj.optString("parent_id") }
+                    .trim()
+                    .ifBlank { null }
+                add(
+                    TuyaDevice(
+                        id = id,
+                        name = obj.optString("name").ifBlank { "Device $id" },
+                        category = obj.optString("category"),
+                        productName = obj.optString("product_name"),
+                        online = obj.optBoolean("online", false),
+                        status = parseStatusArray(obj.optJSONArray("status")),
+                        isSubDevice = obj.optBoolean("sub", false),
+                        gatewayId = gatewayId
+                    )
+                )
+            }
+        }
+
+        val primaryIrHubId = rawDevices.firstOrNull {
+            !it.isSubDevice && (
+                it.category.equals("wnykq", ignoreCase = true) ||
+                    it.productName.contains("S06-T1-3S", ignoreCase = true)
+                )
+        }?.id ?: rawDevices.firstOrNull { it.isRawHub }?.id
+            ?: error("No Tuya IR blaster hub found.")
+
+        val tvRemote = rawDevices.firstOrNull {
+            !it.isRawHub && it.category.equals("infrared_tv", ignoreCase = true)
+        } ?: rawDevices.firstOrNull { device ->
+            if (device.isRawHub || device.hasSwitchLed) return@firstOrNull false
+            val lower = device.name.lowercase(Locale.UK)
+            lower.contains("tv") || lower.contains("tcl") || lower.contains("television")
+        } ?: error("No Tuya IR TV remote configured.")
+
+        val hubId = tvRemote.gatewayId ?: primaryIrHubId
+        val remoteInfo = try {
+            getInfraredRemoteKeys(credentials, hubId, tvRemote.id)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (_: Exception) {
+            null
+        }
+        return ResolvedTvIrTarget(
+            hubId = hubId,
+            tvRemote = tvRemote,
+            remoteInfo = remoteInfo
+        )
+    }
+
+    /**
+     * Finds a configured Tuya IR TV remote (category `infrared_tv` or TV-named
+     * virtual IR remote under the IR blaster hub) and fires its Power key via
+     * Tuya Infrared v2.0.
+     */
+    suspend fun sendTvPowerViaIr(
+        credentials: TuyaCredentials,
+        turnOn: Boolean = false
+    ): Result<String> = try {
+        val target = findTvIrTarget(credentials)
+        val powerKey = target.remoteInfo?.resolvePowerKey(turnOn)
+
+        sendInfraredCommand(
+            credentials = credentials,
+            infraredId = target.hubId,
+            remoteId = target.tvRemote.id,
+            categoryId = target.remoteInfo?.categoryId,
+            remoteIndex = target.remoteInfo?.remoteIndex,
+            irKey = powerKey,
+            fallbackKey = "Power"
+        )
+        val actionLabel = if (turnOn) "Power On" else "Power Off"
+        Result.success("Sent Tuya IR TV $actionLabel to ${target.tvRemote.name}.")
+    } catch (e: CancellationException) {
+        throw e
+    } catch (e: Throwable) {
+        Result.failure(e)
+    }
+
+    /**
+     * Finds a configured Tuya IR TV remote and fires Channel Up / Channel Down
+     * via Tuya Infrared v2.0.
+     */
+    suspend fun sendTvChannelViaIr(
+        credentials: TuyaCredentials,
+        up: Boolean
+    ): Result<String> = try {
+        val target = findTvIrTarget(credentials)
+        val channelKey = target.remoteInfo?.resolveChannelKey(up)
+        val fallbackKey = if (up) "ChannelUp" else "ChannelDown"
+
+        sendInfraredCommand(
+            credentials = credentials,
+            infraredId = target.hubId,
+            remoteId = target.tvRemote.id,
+            categoryId = target.remoteInfo?.categoryId,
+            remoteIndex = target.remoteInfo?.remoteIndex,
+            irKey = channelKey,
+            fallbackKey = fallbackKey
+        )
+        val dirLabel = if (up) "Channel Up" else "Channel Down"
+        val keyDesc = channelKey?.key?.ifBlank { channelKey.keyName } ?: fallbackKey
+        Result.success("Sent Tuya IR $dirLabel ($keyDesc) to ${target.tvRemote.name}.")
+    } catch (e: CancellationException) {
+        throw e
+    } catch (e: Throwable) {
+        Result.failure(e)
     }
 
     suspend fun setDeviceBrightness(

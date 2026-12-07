@@ -409,6 +409,36 @@ enum class RemoteDirection(val wire: Int) {
     }
 }
 
+// Configurable Power injection mode for Android TV Remote v2 / TCL TVs.
+// Many standalone Android TV sets ignore KEYCODE_TV_POWER (177) over port 6466,
+// responding instead to KEYCODE_SLEEP (223) SHORT, a START_LONG + END_LONG press
+// on KEYCODE_POWER (26), or a Tuya IR blaster fallback.
+enum class TvPowerKeyMode(val prefKey: String, val label: String) {
+    SLEEP_223("sleep_223", "Sleep (223)"),
+    POWER_26_LONG("power_26_long", "Power 26 (Down+Up)"),
+    TUYA_IR("tuya_ir", "Tuya IR Power");
+
+    companion object {
+        fun fromPrefKey(key: String?): TvPowerKeyMode =
+            entries.firstOrNull { it.prefKey == key } ?: SLEEP_223
+    }
+}
+
+// Configurable Channel Up/Down injection mode.
+// Standard 0–9 digit keys use SHORT (3); if a TV ignores CHANNEL_UP (166) /
+// CHANNEL_DOWN (167) with SHORT, PAGE_UP (92) / PAGE_DOWN (93) with SHORT or
+// START_LONG + END_LONG on 166/167 can be used.
+enum class TvChannelKeyMode(val prefKey: String, val label: String) {
+    PAGE_92_93("page_92_93", "Page 92/93 (Short)"),
+    CHANNEL_166_167_LONG("ch_166_167_long", "Ch 166/167 (Down+Up)"),
+    CHANNEL_166_167_SHORT("ch_166_167_short", "Ch 166/167 (Short)");
+
+    companion object {
+        fun fromPrefKey(key: String?): TvChannelKeyMode =
+            entries.firstOrNull { it.prefKey == key } ?: PAGE_92_93
+    }
+}
+
 // Span replacement: replace text in the field from `start` (inclusive) to
 // `end` (exclusive) with `value`. `start == end` is a pure insert at that
 // position; an empty `value` is a pure delete; otherwise a replace. The
@@ -598,6 +628,39 @@ sealed class RemoteMessage {
                 if (direction.wire != 0) writeVarintField(2, direction.wire.toLong())
             }.toByteArray()
             return wrap(FIELD_KEY_INJECT, inner)
+        }
+
+        companion object {
+            fun shortPress(keyCode: RemoteKeyCode): KeyInject =
+                KeyInject(keyCode, RemoteDirection.SHORT)
+
+            fun sleep(): KeyInject =
+                KeyInject(RemoteKeyCode.SLEEP, RemoteDirection.SHORT)
+
+            fun powerLongPressSequence(): List<KeyInject> = listOf(
+                KeyInject(RemoteKeyCode.POWER, RemoteDirection.START_LONG),
+                KeyInject(RemoteKeyCode.POWER, RemoteDirection.END_LONG),
+            )
+
+            fun channelUp(mode: TvChannelKeyMode = TvChannelKeyMode.PAGE_92_93): KeyInject =
+                when (mode) {
+                    TvChannelKeyMode.PAGE_92_93 ->
+                        KeyInject(RemoteKeyCode.PAGE_UP, RemoteDirection.SHORT)
+                    TvChannelKeyMode.CHANNEL_166_167_SHORT ->
+                        KeyInject(RemoteKeyCode.CHANNEL_UP, RemoteDirection.SHORT)
+                    TvChannelKeyMode.CHANNEL_166_167_LONG ->
+                        KeyInject(RemoteKeyCode.CHANNEL_UP, RemoteDirection.START_LONG)
+                }
+
+            fun channelDown(mode: TvChannelKeyMode = TvChannelKeyMode.PAGE_92_93): KeyInject =
+                when (mode) {
+                    TvChannelKeyMode.PAGE_92_93 ->
+                        KeyInject(RemoteKeyCode.PAGE_DOWN, RemoteDirection.SHORT)
+                    TvChannelKeyMode.CHANNEL_166_167_SHORT ->
+                        KeyInject(RemoteKeyCode.CHANNEL_DOWN, RemoteDirection.SHORT)
+                    TvChannelKeyMode.CHANNEL_166_167_LONG ->
+                        KeyInject(RemoteKeyCode.CHANNEL_DOWN, RemoteDirection.START_LONG)
+                }
         }
     }
 

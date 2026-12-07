@@ -58,6 +58,8 @@ enum class AndroidTvKey(val wire: RemoteKeyCode) {
     // current input. We expose both so the UI can decide.
     ChannelUp(RemoteKeyCode.CHANNEL_UP),
     ChannelDown(RemoteKeyCode.CHANNEL_DOWN),
+    PageUp(RemoteKeyCode.PAGE_UP),
+    PageDown(RemoteKeyCode.PAGE_DOWN),
     Power(RemoteKeyCode.POWER),
     TvPower(RemoteKeyCode.TV_POWER),
     Sleep(RemoteKeyCode.SLEEP),

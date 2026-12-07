@@ -78,6 +78,9 @@ import com.example.aibutlerbrian.androidtv.AdbMouseManager
 import com.example.aibutlerbrian.androidtv.AdbMouseState
 import com.example.aibutlerbrian.androidtv.AndroidTvKey
 import com.example.aibutlerbrian.androidtv.AndroidTvState
+import com.example.aibutlerbrian.androidtv.TvChannelKeyMode
+import com.example.aibutlerbrian.androidtv.TvPowerKeyMode
+import com.example.aibutlerbrian.tuya.TuyaPrefs
 import com.example.aibutlerbrian.tv.TvRoom
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.launch
@@ -122,6 +125,11 @@ fun TvRemoteScreen(
     }
 
     var showSettingsSheet by remember { mutableStateOf(false) }
+    var powerKeyMode by remember { mutableStateOf(loadTvPowerKeyMode(context)) }
+    var channelKeyMode by remember { mutableStateOf(loadTvChannelKeyMode(context)) }
+    val tuyaConfigured = remember(showSettingsSheet) {
+        TuyaPrefs.loadCredentials(context).isConfigured
+    }
     var showKeyboardDialog by remember { mutableStateOf(false) }
     var keyboardText by remember { mutableStateOf("") }
     var pairingRequest by remember { mutableStateOf<CompletableDeferred<String?>?>(null) }
@@ -229,6 +237,50 @@ fun TvRemoteScreen(
         }
         scope.launch {
             activeRemote.sendKey(key)
+        }
+    }
+
+    fun sendTvPower(modeOverride: TvPowerKeyMode? = null) {
+        val effectiveMode = modeOverride ?: powerKeyMode
+        scope.launch {
+            val result = TvRemoteManager.sendPowerOnTv(
+                context = context,
+                modeOverride = effectiveMode,
+                allowTuyaFallback = true
+            )
+            result.onFailure {
+                Toast.makeText(
+                    context,
+                    it.message ?: "TV power command failed",
+                    Toast.LENGTH_SHORT
+                ).show()
+            }
+        }
+    }
+
+    fun sendTvChannelStep(up: Boolean) {
+        val activeRemote = remote
+        if (activeRemote == null) {
+            showSettingsSheet = true
+            Toast.makeText(context, "Configure TV IP in Settings (⚙) first.", Toast.LENGTH_SHORT).show()
+            return
+        }
+        scope.launch {
+            val result = TvRemoteManager.sendChannelStepOnTv(
+                context = context,
+                up = up,
+                modeOverride = channelKeyMode
+            )
+            result.onFailure {
+                if (!activeRemote.isPaired) {
+                    showSettingsSheet = true
+                }
+                Toast.makeText(
+                    context,
+                    it.message ?: "Channel command failed",
+                    Toast.LENGTH_SHORT
+                ).show()
+            }
         }
     }
 
@@ -365,7 +417,7 @@ fun TvRemoteScreen(
                 contentDesc = "Power",
                 containerColor = RemotePowerRed,
                 size = 46.dp,
-                onClick = { sendTvKey(AndroidTvKey.TvPower, "Power") }
+                onClick = { sendTvPower() }
             )
         }
 
@@ -603,8 +655,8 @@ fun TvRemoteScreen(
                 bottomSymbol = "▼",
                 topContentDesc = "Channel Up",
                 bottomContentDesc = "Channel Down",
-                onTopClick = { sendTvKey(AndroidTvKey.ChannelUp, "Channel Up") },
-                onBottomClick = { sendTvKey(AndroidTvKey.ChannelDown, "Channel Down") }
+                onTopClick = { sendTvChannelStep(up = true) },
+                onBottomClick = { sendTvChannelStep(up = false) }
             )
         }
     }
@@ -833,6 +885,132 @@ fun TvRemoteScreen(
                             }
                         ) {
                             Text("Forget")
+                        }
+                    }
+                }
+
+                HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+
+                // Power Key Mode (Sleep 223 / Power 26 Down+Up / Tuya IR Power)
+                Text(
+                    text = "Power Button Mode",
+                    style = MaterialTheme.typography.titleMedium,
+                    fontWeight = FontWeight.Bold
+                )
+                Text(
+                    text = "Replaces TV_POWER (177). Automatically falls back to Tuya IR if Wi-Fi fails.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    TvPowerKeyMode.entries.forEach { mode ->
+                        val selected = mode == powerKeyMode
+                        if (selected) {
+                            Button(
+                                onClick = {
+                                    powerKeyMode = mode
+                                    saveTvPowerKeyMode(context, mode)
+                                },
+                                modifier = Modifier.weight(1f),
+                                contentPadding = PaddingValues(horizontal = 6.dp, vertical = 8.dp),
+                                shape = RoundedCornerShape(10.dp)
+                            ) {
+                                Text(
+                                    text = mode.label,
+                                    fontSize = 11.sp,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                            }
+                        } else {
+                            OutlinedButton(
+                                onClick = {
+                                    powerKeyMode = mode
+                                    saveTvPowerKeyMode(context, mode)
+                                },
+                                modifier = Modifier.weight(1f),
+                                contentPadding = PaddingValues(horizontal = 6.dp, vertical = 8.dp),
+                                shape = RoundedCornerShape(10.dp)
+                            ) {
+                                Text(
+                                    text = mode.label,
+                                    fontSize = 11.sp,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                            }
+                        }
+                    }
+                }
+
+                if (tuyaConfigured) {
+                    OutlinedButton(
+                        onClick = {
+                            scope.launch {
+                                val res = TvRemoteManager.sendTuyaIrTvPower(context)
+                                val msg = res.fold(
+                                    onSuccess = { it },
+                                    onFailure = { it.message ?: "Tuya IR Power failed." }
+                                )
+                                Toast.makeText(context, msg, Toast.LENGTH_SHORT).show()
+                            }
+                        },
+                        modifier = Modifier.fillMaxWidth(),
+                        shape = RoundedCornerShape(10.dp)
+                    ) {
+                        Text("Fire Tuya IR TV Power Now")
+                    }
+                }
+
+                // Channel Up/Down Mode (Page 92/93 Short / Ch 166/167 Down+Up / Ch 166/167 Short)
+                Text(
+                    text = "Channel Up / Down Keycode",
+                    style = MaterialTheme.typography.titleMedium,
+                    fontWeight = FontWeight.Bold
+                )
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    TvChannelKeyMode.entries.forEach { mode ->
+                        val selected = mode == channelKeyMode
+                        if (selected) {
+                            Button(
+                                onClick = {
+                                    channelKeyMode = mode
+                                    saveTvChannelKeyMode(context, mode)
+                                },
+                                modifier = Modifier.weight(1f),
+                                contentPadding = PaddingValues(horizontal = 6.dp, vertical = 8.dp),
+                                shape = RoundedCornerShape(10.dp)
+                            ) {
+                                Text(
+                                    text = mode.label,
+                                    fontSize = 11.sp,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                            }
+                        } else {
+                            OutlinedButton(
+                                onClick = {
+                                    channelKeyMode = mode
+                                    saveTvChannelKeyMode(context, mode)
+                                },
+                                modifier = Modifier.weight(1f),
+                                contentPadding = PaddingValues(horizontal = 6.dp, vertical = 8.dp),
+                                shape = RoundedCornerShape(10.dp)
+                            ) {
+                                Text(
+                                    text = mode.label,
+                                    fontSize = 11.sp,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                            }
                         }
                     }
                 }
