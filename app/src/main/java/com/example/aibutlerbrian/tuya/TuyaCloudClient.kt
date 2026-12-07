@@ -194,6 +194,12 @@ data class TuyaScene(
     val name: String,
 )
 
+data class TuyaHsvColor(
+    val h: Int,
+    val s: Int,
+    val v: Int,
+)
+
 data class TuyaDevice(
     val id: String,
     val name: String,
@@ -334,6 +340,91 @@ data class TuyaDevice(
     val hasWorkMode: Boolean
         get() = functions.any { it.code.equals("work_mode", ignoreCase = true) } ||
             status.any { it.code.equals("work_mode", ignoreCase = true) }
+
+    val workMode: String?
+        get() = status.firstOrNull { it.code.equals("work_mode", ignoreCase = true) }
+            ?.value?.toString()?.trim()?.takeIf { it.isNotEmpty() }
+
+    val tempCode: String?
+        get() {
+            if (usesInfraredApi) return null
+            val codes = (functions.map { it.code } + status.map { it.code }).toSet()
+            return when {
+                "temp_value_v2" in codes -> "temp_value_v2"
+                "temp_value" in codes -> "temp_value"
+                else -> null
+            }
+        }
+
+    val tempRaw: Int?
+        get() {
+            val code = tempCode ?: return null
+            val raw = status.firstOrNull { it.code == code }?.value
+            return when (raw) {
+                is Number -> raw.toInt()
+                is String -> raw.toIntOrNull()
+                else -> null
+            }
+        }
+
+    val tempRange: IntRange
+        get() {
+            val code = tempCode
+            if (code != null) {
+                val fn = functions.firstOrNull { it.code == code }
+                val parsedRange = parseIntegerRange(fn?.values.orEmpty())
+                if (parsedRange != null) return parsedRange
+            }
+            return when {
+                code == "temp_value_v2" -> 0..1000
+                (tempRaw ?: 0) > 255 -> 0..1000
+                code == "temp_value" -> 0..255
+                else -> 0..1000
+            }
+        }
+
+    val tempPercent: Int
+        get() {
+            val raw = tempRaw ?: return 50
+            val range = tempRange
+            val span = (range.last - range.first).coerceAtLeast(1)
+            val ratio = ((raw - range.first).toFloat() / span.toFloat()).coerceIn(0f, 1f)
+            return (ratio * 100f).roundToInt().coerceIn(0, 100)
+        }
+
+    fun percentToRawTemp(percent: Int): Int {
+        val clamped = percent.coerceIn(0, 100)
+        val range = tempRange
+        val span = (range.last - range.first).coerceAtLeast(1)
+        return (range.first + (clamped / 100f) * span).roundToInt().coerceIn(range.first, range.last)
+    }
+
+    val colourHsv: TuyaHsvColor?
+        get() {
+            val code = colourCode ?: return null
+            val raw = status.firstOrNull { it.code == code }?.value ?: return null
+            val obj = when (raw) {
+                is JSONObject -> raw
+                is String -> try {
+                    if (raw.trim().startsWith("{")) JSONObject(raw) else null
+                } catch (_: Exception) {
+                    null
+                }
+                else -> null
+            } ?: return null
+            val h = obj.optInt("h", 0).coerceIn(0, 360)
+            val sRaw = obj.optInt("s", if (code == "colour_data_v2") 1000 else 255)
+            val vRaw = obj.optInt("v", if (code == "colour_data_v2") 1000 else 255)
+            return if (code == "colour_data_v2") {
+                TuyaHsvColor(h = h, s = sRaw.coerceIn(0, 1000), v = vRaw.coerceIn(10, 1000))
+            } else {
+                TuyaHsvColor(
+                    h = h,
+                    s = (sRaw * 1000.0 / 255.0).roundToInt().coerceIn(0, 1000),
+                    v = (vRaw * 1000.0 / 255.0).roundToInt().coerceIn(10, 1000),
+                )
+            }
+        }
 
     val brightnessRaw: Int?
         get() {
@@ -1031,6 +1122,41 @@ class TuyaCloudClient(
         return sendDeviceCommands(
             credentials = credentials,
             deviceId = deviceId,
+            commands = commands
+        )
+    }
+
+    suspend fun setDeviceColourTemp(
+        credentials: TuyaCredentials,
+        device: TuyaDevice,
+        tempPercent: Int,
+        brightnessPercent: Int? = null,
+        turnOn: Boolean = true
+    ): Boolean {
+        val tempCode = device.tempCode
+            ?: throw TuyaApiException(
+                code = null,
+                tuyaMessage = "No colour temperature DP code",
+                endpoint = "/v1.0/iot-03/devices/${device.id}/commands",
+                message = "${device.name} does not expose colour temperature control."
+            )
+        val commands = buildList {
+            val switchCode = device.switchCode
+            if (turnOn && !switchCode.isNullOrBlank()) {
+                add(TuyaCommand(code = switchCode, value = device.powerCommandValue(switchCode, true)))
+            }
+            if (device.hasWorkMode) {
+                add(TuyaCommand(code = "work_mode", value = "white"))
+            }
+            add(TuyaCommand(code = tempCode, value = device.percentToRawTemp(tempPercent)))
+            val bCode = device.brightnessCode
+            if (brightnessPercent != null && !bCode.isNullOrBlank()) {
+                add(TuyaCommand(code = bCode, value = device.percentToRawBrightness(brightnessPercent)))
+            }
+        }
+        return sendDeviceCommands(
+            credentials = credentials,
+            deviceId = device.id,
             commands = commands
         )
     }

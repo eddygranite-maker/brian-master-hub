@@ -4,7 +4,6 @@ import android.Manifest
 import android.app.Activity
 import android.content.Intent
 import android.content.pm.PackageManager
-import android.content.res.Configuration
 import android.speech.RecognizerIntent
 import android.widget.Toast
 import androidx.activity.compose.BackHandler
@@ -17,19 +16,22 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.fillMaxHeight
+import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.material3.Button
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedButton
-import androidx.compose.material3.Surface
+import androidx.compose.material3.NavigationBar
+import androidx.compose.material3.NavigationBarItem
+import androidx.compose.material3.NavigationBarItemDefaults
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -37,12 +39,12 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
@@ -50,28 +52,53 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.core.content.ContextCompat
 import com.example.aibutlerbrian.briefing.MorningBriefingScheduler
+import com.example.aibutlerbrian.lighting.LightingAutomationManager
+import com.example.aibutlerbrian.lighting.LightingSceneStore
+import com.example.aibutlerbrian.voice.BrianVoiceCommandRouter
 import com.example.aibutlerbrian.voice.RealtimeVoiceActivity
+import kotlinx.coroutines.launch
 
-private data class HomeTile(
+private enum class MainTab(
+    val label: String,
+    val icon: String,
+) {
+    REMOTE("Remote", "📺"),
+    LIGHTING("Lighting", "💡"),
+    STREAMING("Streaming", "▶"),
+    OTHERS("Others", "⊞"),
+    BRIAN_SETTINGS("Brian", "✦"),
+}
+
+private data class OthersTile(
     val route: String,
     val badge: String,
     val title: String,
-    val subtitle: String
+    val subtitle: String,
 )
 
-private val homeTiles = listOf(
-    HomeTile("entertainment", "📺", "Entertainment", "TV, Music & Lights"),
-    HomeTile("schedule", "✓", "Schedule", "Tasks & Dates"),
-    HomeTile("comms", "✉", "Comms", "Mail & Messages"),
-    HomeTile("apps", "⊞", "Apps", "Plants, Meds & More"),
-    HomeTile("shopping", "🧺", "Shopping", "Lists & Amazon"),
-    HomeTile("work", "✦", "Work", "Links, Agents & Ideas")
+private val othersHubTiles = listOf(
+    OthersTile("others/music", "♫", "Music", "YouTube & YT Music"),
+    OthersTile("others/watchlist", "🎬", "Watchlist", "Shows & films"),
+    OthersTile("others/shopping", "🧺", "Shopping", "Lists & Amazon"),
+    OthersTile("others/schedule", "✓", "Schedule", "Tasks & dates"),
+    OthersTile("others/comms", "✉", "Comms", "Mail & messages"),
+    OthersTile("others/apps", "⊞", "Apps", "Plants, Meds & more"),
+    OthersTile("others/work", "✦", "Work", "Links, Agents & ideas"),
 )
 
 @Composable
 fun DashboardScreen(modifier: Modifier = Modifier) {
     val context = LocalContext.current
-    var currentRoute by rememberSaveable { mutableStateOf("home") }
+    val scope = rememberCoroutineScope()
+
+    var activeTabName by rememberSaveable { mutableStateOf(MainTab.REMOTE.name) }
+    val activeTab = MainTab.entries.firstOrNull { it.name == activeTabName } ?: MainTab.REMOTE
+
+    // Dedicated full-page sub-routes:
+    // - "lighting/setup" -> Page 3 (Lighting Setup)
+    // - "others/..."     -> Secondary hubs opened from Page 5 (Others)
+    var subRoute by rememberSaveable { mutableStateOf<String?>(null) }
+
     var voiceMessage by rememberSaveable {
         mutableStateOf("Say a command or start a live conversation with Brian.")
     }
@@ -80,17 +107,37 @@ fun DashboardScreen(modifier: Modifier = Modifier) {
 
     LaunchedEffect(Unit) {
         MorningBriefingScheduler.ensureScheduled(context)
+        LightingSceneStore.ensureLoaded(context)
+        LightingAutomationManager.syncAllSchedules(context)
+    }
+
+    fun selectTab(tab: MainTab) {
+        activeTabName = tab.name
+        subRoute = null
     }
 
     fun navigateUp() {
-        currentRoute = if (currentRoute.contains('/')) {
-            currentRoute.substringBefore('/')
-        } else {
-            "home"
+        val current = subRoute
+        if (current != null) {
+            when {
+                current == "lighting/setup" -> {
+                    activeTabName = MainTab.LIGHTING.name
+                    subRoute = null
+                }
+                current.count { it == '/' } >= 2 -> {
+                    // e.g. "others/shopping/food" -> "others/shopping"
+                    subRoute = current.substringBeforeLast('/')
+                }
+                else -> {
+                    subRoute = null
+                }
+            }
+        } else if (activeTab != MainTab.REMOTE) {
+            activeTabName = MainTab.REMOTE.name
         }
     }
 
-    BackHandler(enabled = currentRoute != "home") {
+    BackHandler(enabled = subRoute != null || activeTab != MainTab.REMOTE) {
         navigateUp()
     }
 
@@ -100,7 +147,7 @@ fun DashboardScreen(modifier: Modifier = Modifier) {
     }
 
     val calendarPermissionLauncher = rememberLauncherForActivityResult(
-        contract = ActivityResultContracts.RequestMultiplePermissions()
+        contract = ActivityResultContracts.RequestMultiplePermissions(),
     ) { permissions ->
         val command = pendingCalendarCommand
         val allowed = permissions[Manifest.permission.READ_CALENDAR] == true &&
@@ -115,7 +162,7 @@ fun DashboardScreen(modifier: Modifier = Modifier) {
     }
 
     val speechLauncher = rememberLauncherForActivityResult(
-        contract = ActivityResultContracts.StartActivityForResult()
+        contract = ActivityResultContracts.StartActivityForResult(),
     ) { result ->
         if (result.resultCode != Activity.RESULT_OK) {
             voiceMessage = "I did not hear a command."
@@ -124,8 +171,17 @@ fun DashboardScreen(modifier: Modifier = Modifier) {
                 ?.getStringArrayListExtra(RecognizerIntent.EXTRA_RESULTS)
                 ?.firstOrNull()
 
-            if (spoken == null) {
+            if (spoken.isNullOrBlank()) {
                 voiceMessage = "I did not hear a command."
+            } else if (BrianVoiceCommandRouter.matchIntent(spoken) != null) {
+                voiceMessage = "Running: \"$spoken\"…"
+                scope.launch {
+                    val routed = BrianVoiceCommandRouter.route(context, spoken)
+                    if (routed != null) {
+                        voiceMessage = routed.message
+                        Toast.makeText(context, routed.message, Toast.LENGTH_LONG).show()
+                    }
+                }
             } else {
                 val shoppingCommand = parseShoppingCommand(spoken)
                 if (shoppingCommand != null) {
@@ -140,17 +196,17 @@ fun DashboardScreen(modifier: Modifier = Modifier) {
                 } else {
                     val calendarCommand = parseCalendarCommand(spoken)
                     if (calendarCommand == null) {
-                        voiceMessage = "Heard: \"$spoken\". Try: Add milk to food shopping."
+                        voiceMessage = "Heard: \"$spoken\". Try: Goodnight, Films, Turn off spots, or Add milk to food shopping."
                     } else {
                         pendingCalendarCommand = calendarCommand
                         val hasCalendarPermission =
                             ContextCompat.checkSelfPermission(
                                 context,
-                                Manifest.permission.READ_CALENDAR
+                                Manifest.permission.READ_CALENDAR,
                             ) == PackageManager.PERMISSION_GRANTED &&
                                 ContextCompat.checkSelfPermission(
                                     context,
-                                    Manifest.permission.WRITE_CALENDAR
+                                    Manifest.permission.WRITE_CALENDAR,
                                 ) == PackageManager.PERMISSION_GRANTED
 
                         if (hasCalendarPermission) {
@@ -160,8 +216,8 @@ fun DashboardScreen(modifier: Modifier = Modifier) {
                             calendarPermissionLauncher.launch(
                                 arrayOf(
                                     Manifest.permission.READ_CALENDAR,
-                                    Manifest.permission.WRITE_CALENDAR
-                                )
+                                    Manifest.permission.WRITE_CALENDAR,
+                                ),
                             )
                         }
                     }
@@ -174,7 +230,7 @@ fun DashboardScreen(modifier: Modifier = Modifier) {
         val speechIntent = Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH).apply {
             putExtra(
                 RecognizerIntent.EXTRA_LANGUAGE_MODEL,
-                RecognizerIntent.LANGUAGE_MODEL_FREE_FORM
+                RecognizerIntent.LANGUAGE_MODEL_FREE_FORM,
             )
             putExtra(RecognizerIntent.EXTRA_LANGUAGE, "en-GB")
             putExtra(RecognizerIntent.EXTRA_PROMPT, "What would you like Brian to do?")
@@ -190,423 +246,383 @@ fun DashboardScreen(modifier: Modifier = Modifier) {
         context.startActivity(Intent(context, RealtimeVoiceActivity::class.java))
     }
 
-    when (currentRoute) {
-        "home" -> HomeHubScreen(
-            modifier = modifier,
-            voiceMessage = voiceMessage,
-            onOpenTile = { route -> currentRoute = route },
-            onTalkToBrian = ::launchVoiceCommand,
-            onLiveVoice = ::launchLiveVoice
-        )
+    Column(modifier = modifier.fillMaxSize()) {
+        Box(
+            modifier = Modifier
+                .weight(1f)
+                .fillMaxWidth(),
+        ) {
+            when (val route = subRoute) {
+                // Page 3: Dedicated Lighting Setup
+                "lighting/setup" -> LightingSetupScreen(
+                    onBack = {
+                        activeTabName = MainTab.LIGHTING.name
+                        subRoute = null
+                    },
+                    onOpenStreaming = { selectTab(MainTab.STREAMING) },
+                )
 
-        // 1. Entertainment
-        "entertainment" -> EntertainmentScreen(
-            modifier = modifier,
-            onOpenTv = { currentRoute = "entertainment/tv" },
-            onOpenStreaming = { currentRoute = "entertainment/streaming" },
-            onOpenMusic = { currentRoute = "entertainment/music" },
-            onOpenWatchlist = { currentRoute = "entertainment/watchlist" },
-            onOpenLighting = { currentRoute = "entertainment/lighting" },
-            onBack = { currentRoute = "home" }
-        )
+                // Secondary Hubs opened from Page 5 (Others)
+                "others/music" -> MusicControlScreen(
+                    onOpenTvRemote = { selectTab(MainTab.REMOTE) },
+                    onBack = { subRoute = null },
+                )
 
-        "entertainment/tv" -> TvRemoteScreen(
-            modifier = modifier,
-            onBack = { currentRoute = "entertainment" }
-        )
+                "others/watchlist" -> SavedChecklistScreen(
+                    title = "Watchlist",
+                    subtitle = "Shows & films to watch",
+                    storageKey = "watchlist",
+                    itemPlaceholder = "Add show or film",
+                    onBack = { subRoute = null },
+                )
 
-        "entertainment/streaming" -> StreamingScreen(
-            modifier = modifier,
-            onOpenTvRemote = { currentRoute = "entertainment/tv" },
-            onBack = { currentRoute = "entertainment" }
-        )
+                "others/shopping" -> ShoppingScreen(
+                    onOpenFoodShop = { subRoute = "others/shopping/food" },
+                    onOpenGeneralShop = { subRoute = "others/shopping/general" },
+                    onBack = { subRoute = null },
+                )
 
-        "entertainment/music" -> MusicControlScreen(
-            modifier = modifier,
-            onOpenTvRemote = { currentRoute = "entertainment/tv" },
-            onBack = { currentRoute = "entertainment" }
-        )
+                "others/shopping/food" -> SavedChecklistScreen(
+                    title = "Food Shop List",
+                    subtitle = "Groceries & food items",
+                    storageKey = "food_shopping",
+                    refreshToken = checklistRefreshToken,
+                    itemPlaceholder = "Add grocery item",
+                    onBack = { subRoute = "others/shopping" },
+                )
 
-        "entertainment/watchlist" -> SavedChecklistScreen(
-            title = "Watchlist",
-            subtitle = "Shows & films to watch",
-            storageKey = "watchlist",
-            itemPlaceholder = "Add show or film",
-            onBack = { currentRoute = "entertainment" },
-            modifier = modifier
-        )
+                "others/shopping/general" -> SavedChecklistScreen(
+                    title = "General Shop List",
+                    subtitle = "Household & general shopping",
+                    storageKey = "general_shopping",
+                    refreshToken = checklistRefreshToken,
+                    itemPlaceholder = "Add shopping item",
+                    onBack = { subRoute = "others/shopping" },
+                )
 
-        "entertainment/lighting" -> LightingScreen(
-            modifier = modifier,
-            onOpenStreaming = { currentRoute = "entertainment/streaming" },
-            onBack = { currentRoute = "entertainment" }
-        )
+                "others/schedule" -> ScheduleScreen(
+                    onOpenTodoToday = { subRoute = "others/schedule/today" },
+                    onOpenTodoWeek = { subRoute = "others/schedule/week" },
+                    onOpenAppointments = { subRoute = "others/schedule/appointments" },
+                    onBack = { subRoute = null },
+                )
 
-        // 2. Schedule
-        "schedule" -> ScheduleScreen(
-            modifier = modifier,
-            onOpenTodoToday = { currentRoute = "schedule/today" },
-            onOpenTodoWeek = { currentRoute = "schedule/week" },
-            onOpenAppointments = { currentRoute = "schedule/appointments" },
-            onBack = { currentRoute = "home" }
-        )
+                "others/schedule/today" -> SavedChecklistScreen(
+                    title = "To-Do Today",
+                    subtitle = "Today's tasks",
+                    storageKey = "work_today",
+                    itemPlaceholder = "Add a task for today",
+                    onBack = { subRoute = "others/schedule" },
+                )
 
-        "schedule/today" -> SavedChecklistScreen(
-            title = "To-Do Today",
-            subtitle = "Today's tasks",
-            storageKey = "work_today",
-            itemPlaceholder = "Add a task for today",
-            onBack = { currentRoute = "schedule" },
-            modifier = modifier
-        )
+                "others/schedule/week" -> SavedChecklistScreen(
+                    title = "To-Do This Week",
+                    subtitle = "This week's tasks",
+                    storageKey = "work_week",
+                    itemPlaceholder = "Add a task for this week",
+                    onBack = { subRoute = "others/schedule" },
+                )
 
-        "schedule/week" -> SavedChecklistScreen(
-            title = "To-Do This Week",
-            subtitle = "This week's tasks",
-            storageKey = "work_week",
-            itemPlaceholder = "Add a task for this week",
-            onBack = { currentRoute = "schedule" },
-            modifier = modifier
-        )
+                "others/schedule/appointments" -> AppointmentsScreen(
+                    onBack = { subRoute = "others/schedule" },
+                )
 
-        "schedule/appointments" -> AppointmentsScreen(
-            modifier = modifier,
-            onBack = { currentRoute = "schedule" }
-        )
+                "others/comms" -> CommsScreen(
+                    onBack = { subRoute = null },
+                )
 
-        // 3. Comms
-        "comms" -> CommsScreen(
-            modifier = modifier,
-            onBack = { currentRoute = "home" }
-        )
+                "others/apps" -> AppsHubScreen(
+                    onOpenPlants = { subRoute = "others/apps/plants" },
+                    onOpenMeds = { subRoute = "others/apps/meds" },
+                    onOpenSleep = { subRoute = "others/apps/sleep" },
+                    onOpenMenu = { subRoute = "others/apps/menu" },
+                    onBack = { subRoute = null },
+                )
 
-        // 4. Apps
-        "apps" -> AppsHubScreen(
-            modifier = modifier,
-            onOpenPlants = { currentRoute = "apps/plants" },
-            onOpenMeds = { currentRoute = "apps/meds" },
-            onOpenSleep = { currentRoute = "apps/sleep" },
-            onOpenMenu = { currentRoute = "apps/menu" },
-            onBack = { currentRoute = "home" }
-        )
+                "others/apps/plants" -> SavedNotesChecklistScreen(
+                    title = "Plants",
+                    subtitle = "Watering & plant care",
+                    checklistKey = "app_plants",
+                    noteKey = "note_plants",
+                    itemPlaceholder = "Add plant task",
+                    notePlaceholder = "Plant care notes…",
+                    onBack = { subRoute = "others/apps" },
+                )
 
-        "apps/plants" -> SavedNotesChecklistScreen(
-            title = "Plants",
-            subtitle = "Watering & plant care",
-            checklistKey = "app_plants",
-            noteKey = "note_plants",
-            itemPlaceholder = "Add plant task",
-            notePlaceholder = "Plant care notes…",
-            onBack = { currentRoute = "apps" },
-            modifier = modifier
-        )
+                "others/apps/meds" -> SavedNotesChecklistScreen(
+                    title = "Meds",
+                    subtitle = "Medications & schedule",
+                    checklistKey = "app_meds",
+                    noteKey = "note_meds",
+                    itemPlaceholder = "Add medication",
+                    notePlaceholder = "Dosage or refill notes…",
+                    onBack = { subRoute = "others/apps" },
+                )
 
-        "apps/meds" -> SavedNotesChecklistScreen(
-            title = "Meds",
-            subtitle = "Medications & schedule",
-            checklistKey = "app_meds",
-            noteKey = "note_meds",
-            itemPlaceholder = "Add medication",
-            notePlaceholder = "Dosage or refill notes…",
-            onBack = { currentRoute = "apps" },
-            modifier = modifier
-        )
+                "others/apps/sleep" -> SavedNotesChecklistScreen(
+                    title = "Sleep",
+                    subtitle = "Sleep log & bedtime routine",
+                    checklistKey = "app_sleep",
+                    noteKey = "note_sleep",
+                    itemPlaceholder = "Add sleep note or habit",
+                    notePlaceholder = "Sleep observations…",
+                    onBack = { subRoute = "others/apps" },
+                )
 
-        "apps/sleep" -> SavedNotesChecklistScreen(
-            title = "Sleep",
-            subtitle = "Sleep log & bedtime routine",
-            checklistKey = "app_sleep",
-            noteKey = "note_sleep",
-            itemPlaceholder = "Add sleep note or habit",
-            notePlaceholder = "Sleep observations…",
-            onBack = { currentRoute = "apps" },
-            modifier = modifier
-        )
+                "others/apps/menu" -> SavedNotesChecklistScreen(
+                    title = "Menu",
+                    subtitle = "Meal plan & recipe notes",
+                    checklistKey = "app_menu",
+                    noteKey = "note_menu",
+                    itemPlaceholder = "Add meal or dish",
+                    notePlaceholder = "Weekly menu notes…",
+                    onBack = { subRoute = "others/apps" },
+                )
 
-        "apps/menu" -> SavedNotesChecklistScreen(
-            title = "Menu",
-            subtitle = "Meal plan & recipe notes",
-            checklistKey = "app_menu",
-            noteKey = "note_menu",
-            itemPlaceholder = "Add meal or dish",
-            notePlaceholder = "Weekly menu notes…",
-            onBack = { currentRoute = "apps" },
-            modifier = modifier
-        )
+                "others/work" -> WorkScreen(
+                    onOpenWebsites = { subRoute = "others/work/websites" },
+                    onOpenAgents = { subRoute = "others/work/agents" },
+                    onOpenAppsIWant = { subRoute = "others/work/apps_wanted" },
+                    onOpenNewIdeas = { subRoute = "others/work/new_ideas" },
+                    onBack = { subRoute = null },
+                )
 
-        // 5. Shopping
-        "shopping" -> ShoppingScreen(
-            modifier = modifier,
-            onOpenFoodShop = { currentRoute = "shopping/food" },
-            onOpenGeneralShop = { currentRoute = "shopping/general" },
-            onBack = { currentRoute = "home" }
-        )
+                "others/work/websites" -> SavedLinksScreen(
+                    title = "Websites",
+                    subtitle = "Saved work websites & links",
+                    storageKey = "custom_websites",
+                    defaultLinks = defaultWebsiteLinks,
+                    nameLabel = "Website name",
+                    urlLabel = "Website URL",
+                    requireUrl = true,
+                    onBack = { subRoute = "others/work" },
+                )
 
-        "shopping/food" -> SavedChecklistScreen(
-            title = "Food Shop List",
-            subtitle = "Groceries & food items",
-            storageKey = "food_shopping",
-            refreshToken = checklistRefreshToken,
-            itemPlaceholder = "Add grocery item",
-            onBack = { currentRoute = "shopping" },
-            modifier = modifier
-        )
+                "others/work/agents" -> SavedLinksScreen(
+                    title = "Agents",
+                    subtitle = "AI assistants & saved agent links",
+                    storageKey = "work_agents",
+                    defaultLinks = defaultAgentLinks,
+                    nameLabel = "Agent name",
+                    urlLabel = "Agent URL",
+                    requireUrl = true,
+                    onBack = { subRoute = "others/work" },
+                )
 
-        "shopping/general" -> SavedChecklistScreen(
-            title = "General Shop List",
-            subtitle = "Household & general shopping",
-            storageKey = "general_shopping",
-            refreshToken = checklistRefreshToken,
-            itemPlaceholder = "Add shopping item",
-            onBack = { currentRoute = "shopping" },
-            modifier = modifier
-        )
+                "others/work/apps_wanted" -> SavedLinksScreen(
+                    title = "Apps I Want",
+                    subtitle = "Saved wishlist of apps & links",
+                    storageKey = "work_apps_wanted",
+                    nameLabel = "App or tool name",
+                    urlLabel = "Link (optional)",
+                    requireUrl = false,
+                    onBack = { subRoute = "others/work" },
+                )
 
-        // 6. Work
-        "work" -> WorkScreen(
-            modifier = modifier,
-            onOpenWebsites = { currentRoute = "work/websites" },
-            onOpenAgents = { currentRoute = "work/agents" },
-            onOpenAppsIWant = { currentRoute = "work/apps_wanted" },
-            onOpenNewIdeas = { currentRoute = "work/new_ideas" },
-            onBack = { currentRoute = "home" }
-        )
+                "others/work/new_ideas" -> SavedNotesChecklistScreen(
+                    title = "New Ideas",
+                    subtitle = "Saved ideas & project notes",
+                    checklistKey = "work_new_ideas",
+                    noteKey = "note_work_new_ideas",
+                    itemPlaceholder = "Add a new idea",
+                    notePlaceholder = "Jot down idea notes…",
+                    onBack = { subRoute = "others/work" },
+                )
 
-        "work/websites" -> SavedLinksScreen(
-            title = "Websites",
-            subtitle = "Saved work websites & links",
-            storageKey = "custom_websites",
-            defaultLinks = defaultWebsiteLinks,
-            nameLabel = "Website name",
-            urlLabel = "Website URL",
-            requireUrl = true,
-            onBack = { currentRoute = "work" },
-            modifier = modifier
-        )
+                // Primary 5 Bottom-Nav Tabs
+                null -> when (activeTab) {
+                    // Page 1: Remote (kept as-is)
+                    MainTab.REMOTE -> TvRemoteScreen(
+                        onBack = { selectTab(MainTab.LIGHTING) },
+                    )
 
-        "work/agents" -> SavedLinksScreen(
-            title = "Agents",
-            subtitle = "AI assistants & saved agent links",
-            storageKey = "work_agents",
-            defaultLinks = defaultAgentLinks,
-            nameLabel = "Agent name",
-            urlLabel = "Agent URL",
-            requireUrl = true,
-            onBack = { currentRoute = "work" },
-            modifier = modifier
-        )
+                    // Page 2: Lighting (Clean Daily View -> Setup opens Page 3)
+                    MainTab.LIGHTING -> LightingScreen(
+                        onOpenSetup = { subRoute = "lighting/setup" },
+                    )
 
-        "work/apps_wanted" -> SavedLinksScreen(
-            title = "Apps I Want",
-            subtitle = "Saved wishlist of apps & links",
-            storageKey = "work_apps_wanted",
-            nameLabel = "App or tool name",
-            urlLabel = "Link (optional)",
-            requireUrl = false,
-            onBack = { currentRoute = "work" },
-            modifier = modifier
-        )
+                    // Page 4: Streaming (kept as-is)
+                    MainTab.STREAMING -> StreamingScreen(
+                        onOpenTvRemote = { selectTab(MainTab.REMOTE) },
+                        onBack = { selectTab(MainTab.REMOTE) },
+                    )
 
-        "work/new_ideas" -> SavedNotesChecklistScreen(
-            title = "New Ideas",
-            subtitle = "Saved ideas & project notes",
-            checklistKey = "work_new_ideas",
-            noteKey = "note_work_new_ideas",
-            itemPlaceholder = "Add a new idea",
-            notePlaceholder = "Jot down idea notes…",
-            onBack = { currentRoute = "work" },
-            modifier = modifier
-        )
+                    // Page 5: Others (Secondary Hubs 2-column grid)
+                    MainTab.OTHERS -> OthersHubScreen(
+                        onOpenRoute = { target -> subRoute = target },
+                    )
 
-        else -> HomeHubScreen(
-            modifier = modifier,
-            voiceMessage = voiceMessage,
-            onOpenTile = { route -> currentRoute = route },
-            onTalkToBrian = ::launchVoiceCommand,
-            onLiveVoice = ::launchLiveVoice
-        )
+                    // Page 6: Live Brian & Settings
+                    MainTab.BRIAN_SETTINGS -> BrianAndSettingsScreen(
+                        voiceMessage = voiceMessage,
+                        onTalkToBrian = ::launchVoiceCommand,
+                        onLiveVoice = ::launchLiveVoice,
+                        onOpenLightingSetup = {
+                            activeTabName = MainTab.LIGHTING.name
+                            subRoute = "lighting/setup"
+                        },
+                        onOpenRemote = { selectTab(MainTab.REMOTE) },
+                        onVoiceStatusUpdate = { updated -> voiceMessage = updated },
+                    )
+                }
+
+                else -> {
+                    subRoute = null
+                }
+            }
+        }
+
+        // 5-Tab Bottom Navigation Bar (shown on primary tabs; hidden inside full-page sub-views)
+        if (subRoute == null) {
+            HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+            NavigationBar(
+                containerColor = MaterialTheme.colorScheme.surface,
+                tonalElevation = 0.dp,
+            ) {
+                MainTab.entries.forEach { tab ->
+                    val selected = tab == activeTab
+                    NavigationBarItem(
+                        selected = selected,
+                        onClick = { selectTab(tab) },
+                        icon = {
+                            Text(
+                                text = tab.icon,
+                                fontSize = 19.sp,
+                            )
+                        },
+                        label = {
+                            Text(
+                                text = tab.label,
+                                fontSize = 11.sp,
+                                fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                        },
+                        colors = NavigationBarItemDefaults.colors(
+                            selectedIconColor = MaterialTheme.colorScheme.onPrimaryContainer,
+                            selectedTextColor = MaterialTheme.colorScheme.primary,
+                            indicatorColor = MaterialTheme.colorScheme.primaryContainer,
+                            unselectedIconColor = MaterialTheme.colorScheme.onSurfaceVariant,
+                            unselectedTextColor = MaterialTheme.colorScheme.onSurfaceVariant,
+                        ),
+                    )
+                }
+            }
+        }
     }
 }
 
+/**
+ * Page 5: Others (Secondary Hubs in a clean 2-column tile grid).
+ */
 @Composable
-private fun HomeHubScreen(
-    voiceMessage: String,
-    onOpenTile: (String) -> Unit,
-    onTalkToBrian: () -> Unit,
-    onLiveVoice: () -> Unit,
-    modifier: Modifier = Modifier
+private fun OthersHubScreen(
+    onOpenRoute: (String) -> Unit,
+    modifier: Modifier = Modifier,
 ) {
-    val configuration = LocalConfiguration.current
-    val isLandscape = configuration.orientation == Configuration.ORIENTATION_LANDSCAPE
-    val columns = if (isLandscape) 3 else 2
-    val rows = homeTiles.chunked(columns)
+    val rows = othersHubTiles.chunked(2)
 
     Column(
         modifier = modifier
             .fillMaxSize()
-            .padding(horizontal = 16.dp, vertical = 10.dp),
-        verticalArrangement = Arrangement.spacedBy(10.dp)
+            .padding(horizontal = 16.dp),
     ) {
-        // Compact header
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.SpaceBetween
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(top = 12.dp, bottom = 12.dp),
         ) {
             Text(
-                text = "AI Brian",
+                text = "Others",
                 style = MaterialTheme.typography.headlineSmall,
-                fontWeight = FontWeight.Bold
+                fontWeight = FontWeight.Bold,
             )
-            Surface(
-                shape = RoundedCornerShape(999.dp),
-                color = MaterialTheme.colorScheme.primaryContainer
-            ) {
-                Text(
-                    text = "Hub",
-                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp),
-                    style = MaterialTheme.typography.labelMedium,
-                    color = MaterialTheme.colorScheme.onPrimaryContainer
-                )
-            }
+            Text(
+                text = "Music, Watchlist, Shopping, Schedule, Comms, Apps & Work",
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
         }
 
-        // Non-scrolling adaptive 2x3 (portrait) / 3x2 (landscape) Material 3 Card grid
-        Column(
+        LazyColumn(
             modifier = Modifier
                 .weight(1f)
                 .fillMaxWidth(),
-            verticalArrangement = Arrangement.spacedBy(10.dp)
+            contentPadding = PaddingValues(bottom = 24.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp),
         ) {
-            rows.forEach { rowTiles ->
-                Row(
-                    modifier = Modifier
-                        .weight(1f)
-                        .fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(10.dp)
-                ) {
-                    rowTiles.forEach { tile ->
-                        HomeHubTileCard(
-                            tile = tile,
-                            compact = isLandscape,
-                            onClick = { onOpenTile(tile.route) },
-                            modifier = Modifier
-                                .weight(1f)
-                                .fillMaxHeight()
-                        )
-                    }
-                }
-            }
-        }
-
-        // Pinned bottom Brian voice trigger dock
-        Surface(
-            modifier = Modifier.fillMaxWidth(),
-            shape = RoundedCornerShape(20.dp),
-            color = MaterialTheme.colorScheme.surface,
-            border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
-            tonalElevation = 2.dp
-        ) {
-            Column(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(horizontal = 12.dp, vertical = 10.dp),
-                verticalArrangement = Arrangement.spacedBy(6.dp)
-            ) {
+            items(rows, key = { row -> row.joinToString("_") { it.route } }) { rowTiles ->
                 Row(
                     modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    horizontalArrangement = Arrangement.spacedBy(10.dp),
                 ) {
-                    Button(
-                        onClick = onTalkToBrian,
-                        modifier = Modifier.weight(1.25f),
-                        shape = RoundedCornerShape(14.dp),
-                        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 10.dp)
-                    ) {
-                        Text(
-                            text = "🎙 Talk to Brian",
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis
+                    rowTiles.forEach { tile ->
+                        OthersHubTileCard(
+                            tile = tile,
+                            onClick = { onOpenRoute(tile.route) },
+                            modifier = Modifier.weight(1f),
                         )
                     }
-                    OutlinedButton(
-                        onClick = onLiveVoice,
-                        modifier = Modifier.weight(1f),
-                        shape = RoundedCornerShape(14.dp),
-                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 10.dp)
-                    ) {
-                        Text(
-                            text = "Live Voice",
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis
-                        )
+                    if (rowTiles.size == 1) {
+                        Spacer(modifier = Modifier.weight(1f))
                     }
                 }
-                Text(
-                    text = voiceMessage,
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis
-                )
             }
         }
     }
 }
 
 @Composable
-private fun HomeHubTileCard(
-    tile: HomeTile,
-    compact: Boolean,
+private fun OthersHubTileCard(
+    tile: OthersTile,
     onClick: () -> Unit,
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
 ) {
     Card(
         onClick = onClick,
         modifier = modifier,
-        shape = RoundedCornerShape(20.dp),
+        shape = RoundedCornerShape(18.dp),
         colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
         border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
-        elevation = CardDefaults.cardElevation(defaultElevation = 2.dp)
+        elevation = CardDefaults.cardElevation(defaultElevation = 2.dp),
     ) {
         Column(
             modifier = Modifier
-                .fillMaxSize()
-                .padding(if (compact) 12.dp else 14.dp),
-            verticalArrangement = Arrangement.SpaceBetween
+                .fillMaxWidth()
+                .padding(14.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp),
         ) {
             Box(
                 modifier = Modifier
-                    .size(if (compact) 36.dp else 44.dp)
+                    .size(42.dp)
                     .clip(CircleShape)
                     .background(MaterialTheme.colorScheme.primaryContainer),
-                contentAlignment = Alignment.Center
+                contentAlignment = Alignment.Center,
             ) {
                 Text(
                     text = tile.badge,
-                    fontSize = if (compact) 18.sp else 21.sp,
-                    color = MaterialTheme.colorScheme.onPrimaryContainer
+                    fontSize = 20.sp,
+                    color = MaterialTheme.colorScheme.onPrimaryContainer,
                 )
             }
 
             Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
                 Text(
                     text = tile.title,
-                    style = if (compact) {
-                        MaterialTheme.typography.titleMedium
-                    } else {
-                        MaterialTheme.typography.titleLarge
-                    },
+                    style = MaterialTheme.typography.titleMedium,
                     fontWeight = FontWeight.SemiBold,
                     maxLines = 1,
-                    overflow = TextOverflow.Ellipsis
+                    overflow = TextOverflow.Ellipsis,
                 )
                 Text(
                     text = tile.subtitle,
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                     maxLines = 1,
-                    overflow = TextOverflow.Ellipsis
+                    overflow = TextOverflow.Ellipsis,
                 )
             }
         }

@@ -56,7 +56,11 @@ data class LeproDevice(
     val series: String = "",
     val online: Boolean = true,
     val isOn: Boolean = false,
-    val brightnessRaw: Int = 1000
+    val brightnessRaw: Int = 1000,
+    val isColourMode: Boolean = false,
+    val hue: Int = 0,
+    val saturation: Int = 1000,
+    val colourTempRaw: Int = 500
 ) {
     val brightnessPercent: Int
         get() {
@@ -65,6 +69,9 @@ data class LeproDevice(
             val ratio = ((clamped - MIN_BRIGHTNESS_RAW).toFloat() / span).coerceIn(0f, 1f)
             return (1 + ratio * 99f).roundToInt().coerceIn(1, 100)
         }
+
+    val colourTempPercent: Int
+        get() = (colourTempRaw.coerceIn(0, MAX_BRIGHTNESS_RAW) / 10f).roundToInt().coerceIn(0, 100)
 
     companion object {
         const val MIN_BRIGHTNESS_RAW = 10
@@ -77,6 +84,9 @@ data class LeproDevice(
             return (MIN_BRIGHTNESS_RAW + ratio * span).roundToInt()
                 .coerceIn(MIN_BRIGHTNESS_RAW, MAX_BRIGHTNESS_RAW)
         }
+
+        fun percentToRawColourTemp(percent: Int): Int =
+            (percent.coerceIn(0, 100) * 10).coerceIn(0, MAX_BRIGHTNESS_RAW)
     }
 }
 
@@ -247,6 +257,50 @@ class LeproCloudClient(
                 .put("d3", rawBrightness)
                 .put("d4", clampedHue)
                 .put("d5", clampedSat)
+            if (turnOn) {
+                data.put("d1", 1)
+            }
+            id to data
+        }
+        publishBatch(context, credentials, batch)
+    }
+
+    suspend fun setDeviceColourTemp(
+        context: Context,
+        credentials: LeproCredentials,
+        deviceId: String,
+        tempPercent: Int,
+        brightnessPercent: Int? = null,
+        turnOn: Boolean = true
+    ) {
+        setDevicesColourTemp(
+            context = context,
+            credentials = credentials,
+            deviceIds = listOf(deviceId),
+            tempPercent = tempPercent,
+            brightnessPercent = brightnessPercent,
+            turnOn = turnOn
+        )
+    }
+
+    suspend fun setDevicesColourTemp(
+        context: Context,
+        credentials: LeproCredentials,
+        deviceIds: List<String>,
+        tempPercent: Int,
+        brightnessPercent: Int? = null,
+        turnOn: Boolean = true
+    ) {
+        if (deviceIds.isEmpty()) return
+        val rawTemp = LeproDevice.percentToRawColourTemp(tempPercent)
+        val rawBright = brightnessPercent?.let { LeproDevice.percentToRawBrightness(it) }
+        val batch = deviceIds.map { id ->
+            val data = JSONObject()
+                .put("d2", 0)
+                .put("d6", rawTemp)
+            if (rawBright != null) {
+                data.put("d3", rawBright)
+            }
             if (turnOn) {
                 data.put("d1", 1)
             }
@@ -888,7 +942,7 @@ class LeproCloudClient(
             conn.subscribe(topics)
 
             val queryPayload = JSONObject()
-                .put("d", JSONArray(listOf("d1", "d2", "d3", "online")))
+                .put("d", JSONArray(listOf("d1", "d2", "d3", "d4", "d5", "d6", "online")))
                 .toString()
                 .toByteArray(Charsets.UTF_8)
 
@@ -929,14 +983,30 @@ class LeproCloudClient(
         var isOn = device.isOn
         var brightnessRaw = device.brightnessRaw
         var online = device.online
+        var isColourMode = device.isColourMode
+        var hue = device.hue
+        var saturation = device.saturation
+        var colourTempRaw = device.colourTempRaw
 
         if (d.has("d1") && !d.isNull("d1")) {
             parseNullableInt(d.opt("d1"))?.let { isOn = it != 0 }
+        }
+        if (d.has("d2") && !d.isNull("d2")) {
+            parseNullableInt(d.opt("d2"))?.let { isColourMode = it == 1 }
         }
         if (d.has("d3") && !d.isNull("d3")) {
             parseNullableInt(d.opt("d3"))?.let {
                 brightnessRaw = it.coerceIn(LeproDevice.MIN_BRIGHTNESS_RAW, LeproDevice.MAX_BRIGHTNESS_RAW)
             }
+        }
+        if (d.has("d4") && !d.isNull("d4")) {
+            parseNullableInt(d.opt("d4"))?.let { hue = it.coerceIn(0, 360) }
+        }
+        if (d.has("d5") && !d.isNull("d5")) {
+            parseNullableInt(d.opt("d5"))?.let { saturation = it.coerceIn(0, 1000) }
+        }
+        if (d.has("d6") && !d.isNull("d6")) {
+            parseNullableInt(d.opt("d6"))?.let { colourTempRaw = it.coerceIn(0, LeproDevice.MAX_BRIGHTNESS_RAW) }
         }
         if (d.has("online") && !d.isNull("online")) {
             parseNullableInt(d.opt("online"))?.let { online = it != 0 }
@@ -944,7 +1014,11 @@ class LeproCloudClient(
         return device.copy(
             online = online,
             isOn = isOn,
-            brightnessRaw = brightnessRaw
+            brightnessRaw = brightnessRaw,
+            isColourMode = isColourMode,
+            hue = hue,
+            saturation = saturation,
+            colourTempRaw = colourTempRaw
         )
     }
 

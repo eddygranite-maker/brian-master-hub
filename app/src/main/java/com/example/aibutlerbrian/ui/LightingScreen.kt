@@ -31,20 +31,18 @@ import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
-import androidx.compose.material3.Slider
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
-import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -57,7 +55,6 @@ import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import com.example.aibutlerbrian.cinema.CinemaModeCard
 import com.example.aibutlerbrian.lepro.LeproApiException
 import com.example.aibutlerbrian.lepro.LeproCloudClient
 import com.example.aibutlerbrian.lepro.LeproCredentials
@@ -66,32 +63,36 @@ import com.example.aibutlerbrian.lepro.LeproPrefs
 import com.example.aibutlerbrian.lighting.AutomationTargetScope
 import com.example.aibutlerbrian.lighting.LightingAutomation
 import com.example.aibutlerbrian.lighting.LightingAutomationManager
+import com.example.aibutlerbrian.lighting.LightingSceneStore
+import com.example.aibutlerbrian.lighting.SavedLightingScene
+import com.example.aibutlerbrian.lighting.SpotlightPreset
+import com.example.aibutlerbrian.lighting.SpotlightShadowState
 import com.example.aibutlerbrian.tuya.LightingRoom
 import com.example.aibutlerbrian.tuya.TuyaApiException
 import com.example.aibutlerbrian.tuya.TuyaCloudClient
 import com.example.aibutlerbrian.tuya.TuyaCredentials
 import com.example.aibutlerbrian.tuya.TuyaDevice
 import com.example.aibutlerbrian.tuya.TuyaPrefs
+import java.util.Locale
+import kotlinx.coroutines.Deferred
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.launch
-import java.util.Locale
-import kotlin.math.roundToInt
 
-private val sharedTuyaClient = TuyaCloudClient()
-private val sharedLeproClient = LeproCloudClient()
+internal val sharedTuyaClient = TuyaCloudClient()
+internal val sharedLeproClient = LeproCloudClient()
 
-private val BulbOnGold = Color(0xFFD8B76B)
-private val OnlineGreen = Color(0xFF4CAF50)
-private val OfflineMuted = Color(0xFF8A9690)
-private val ErrorBorderRed = Color(0xFFE24C4B)
-private val ErrorBgDark = Color(0xFF331818)
-private val ErrorTextLight = Color(0xFFFFB4AB)
-private val SuccessBgDark = Color(0xFF1A3024)
-private val SuccessTextLight = Color(0xFFA7E3B8)
+internal val BulbOnGold = Color(0xFFD8B76B)
+internal val OnlineGreen = Color(0xFF4CAF50)
+internal val OfflineMuted = Color(0xFF8A9690)
+internal val ErrorBorderRed = Color(0xFFE24C4B)
+internal val ErrorBgDark = Color(0xFF331818)
+internal val ErrorTextLight = Color(0xFFFFB4AB)
+internal val SuccessBgDark = Color(0xFF1A3024)
+internal val SuccessTextLight = Color(0xFFA7E3B8)
 
-private fun formatTuyaError(prefix: String, error: Throwable): String {
+internal fun formatTuyaError(prefix: String, error: Throwable): String {
     return if (error is TuyaApiException) {
         val codeText = error.code?.toString() ?: "unknown"
         val msgText = error.tuyaMessage?.takeIf { it.isNotBlank() }
@@ -103,7 +104,7 @@ private fun formatTuyaError(prefix: String, error: Throwable): String {
     }
 }
 
-private fun formatLeproError(prefix: String, error: Throwable): String {
+internal fun formatLeproError(prefix: String, error: Throwable): String {
     return if (error is LeproApiException) {
         val parts = buildList {
             error.httpStatus?.let { add("HTTP $it") }
@@ -116,81 +117,94 @@ private fun formatLeproError(prefix: String, error: Throwable): String {
     }
 }
 
+/**
+ * Page 2: Clean & Simple Daily Lighting View.
+ * - Header with "Lighting" on the left and prominent "Setup" button on the right.
+ * - Master All Lights On / Off controls at the top.
+ * - Saved Scenes Grid (tapping activates smart bulbs + Tuya Tap-to-Run IR spotlight Scene ID).
+ * - Simple On / Off toggle switches for individual lights & groups (including IR Spotlights).
+ * - No colour pickers, sliders, or scene creation forms here (those live on Page 3: Lighting Setup).
+ */
 @Composable
 internal fun LightingScreen(
-    onBack: () -> Unit,
-    onOpenStreaming: () -> Unit = {},
-    modifier: Modifier = Modifier
+    onOpenSetup: () -> Unit,
+    modifier: Modifier = Modifier,
 ) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
+
+    val savedScenes by LightingSceneStore.scenes.collectAsState()
+    val spotlightShadow by LightingSceneStore.spotlightShadowState.collectAsState()
 
     var tuyaCredentials by remember { mutableStateOf(TuyaPrefs.loadCredentials(context)) }
     var leproCredentials by remember { mutableStateOf(LeproPrefs.loadCredentials(context)) }
     var tuyaRoomAssignments by remember { mutableStateOf(TuyaPrefs.loadRoomAssignments(context)) }
     var leproRoomAssignments by remember { mutableStateOf(LeproPrefs.loadRoomAssignments(context)) }
-    var selectedRoomKey by rememberSaveable { mutableStateOf(LightingRoom.LIVING_ROOM.key) }
-    val selectedRoom = LightingRoom.fromKey(selectedRoomKey) ?: LightingRoom.LIVING_ROOM
 
     var tuyaBulbs by remember { mutableStateOf<List<TuyaDevice>>(emptyList()) }
     var leproBulbs by remember { mutableStateOf<List<LeproDevice>>(emptyList()) }
     var isRefreshing by remember { mutableStateOf(false) }
     var isBulkCommandRunning by remember { mutableStateOf(false) }
+    var activatingSceneId by remember { mutableStateOf<String?>(null) }
     var busyTuyaDeviceIds by remember { mutableStateOf<Set<String>>(emptySet()) }
     var busyLeproDeviceIds by remember { mutableStateOf<Set<String>>(emptySet()) }
+    var isSpotlightsBusy by remember { mutableStateOf(false) }
 
     var inlineError by remember { mutableStateOf<String?>(null) }
     var statusBanner by remember { mutableStateOf<String?>(null) }
     var hasLoadedOnce by remember { mutableStateOf(false) }
 
-    var showTuyaSettingsDialog by remember { mutableStateOf(false) }
-    var showLeproSettingsDialog by remember { mutableStateOf(false) }
-    var automations by remember { mutableStateOf(LightingAutomationManager.loadAutomations(context)) }
-    var editingAutomation by remember { mutableStateOf<LightingAutomation?>(null) }
-    var isCreatingNewAutomation by remember { mutableStateOf(false) }
-    var runningAutomationId by remember { mutableStateOf<String?>(null) }
-
     val anyConfigured = tuyaCredentials.isConfigured || leproCredentials.isConfigured
+    val totalLightCount = tuyaBulbs.size + leproBulbs.size
+    val irSpotDevice = remember(tuyaBulbs) {
+        tuyaBulbs.firstOrNull {
+            (it.usesInfraredApi || it.isIrLightDevice) &&
+                it.name.lowercase(Locale.UK).contains("spot")
+        }
+    }
 
     fun refreshAll(
-        tuyaCreds: TuyaCredentials = tuyaCredentials,
-        leproCreds: LeproCredentials = leproCredentials
+        tuyaCreds: TuyaCredentials = TuyaPrefs.loadCredentials(context),
+        leproCreds: LeproCredentials = LeproPrefs.loadCredentials(context),
     ) {
+        tuyaCredentials = tuyaCreds
+        leproCredentials = leproCreds
+        tuyaRoomAssignments = TuyaPrefs.loadRoomAssignments(context)
+        leproRoomAssignments = LeproPrefs.loadRoomAssignments(context)
+
         if (!tuyaCreds.isConfigured && !leproCreds.isConfigured) {
             tuyaBulbs = emptyList()
             leproBulbs = emptyList()
             inlineError = null
-            statusBanner = null
-            hasLoadedOnce = false
+            hasLoadedOnce = true
             return
         }
+
         scope.launch {
             isRefreshing = true
             inlineError = null
-            statusBanner = null
-
             try {
                 val (tuyaResult, leproResult) = coroutineScope {
-                    val tuyaDeferred = if (tuyaCreds.isConfigured) {
-                        async {
+                    val tuyaDeferred: Deferred<Result<List<TuyaDevice>>>? = if (tuyaCreds.isConfigured) {
+                        async<Result<List<TuyaDevice>>> {
                             runCatching {
                                 sharedTuyaClient.getUserDevices(
-                                    tuyaCreds,
+                                    credentials = tuyaCreds,
                                     refreshStatuses = true,
-                                    fetchFunctions = true
+                                    fetchFunctions = true,
                                 )
                             }
                         }
                     } else {
                         null
                     }
-                    val leproDeferred = if (leproCreds.isConfigured) {
-                        async {
+                    val leproDeferred: Deferred<Result<List<LeproDevice>>>? = if (leproCreds.isConfigured) {
+                        async<Result<List<LeproDevice>>> {
                             runCatching {
                                 sharedLeproClient.getDevices(
                                     context = context,
                                     credentials = leproCreds,
-                                    queryLiveStates = true
+                                    queryLiveStates = true,
                                 )
                             }
                         }
@@ -201,22 +215,21 @@ internal fun LightingScreen(
                 }
 
                 val errors = mutableListOf<String>()
-
                 if (tuyaResult != null) {
-                    tuyaResult.onSuccess { allDevices ->
-                        tuyaBulbs = allDevices.filter { it.isControllableLight }
+                    tuyaResult.onSuccess { all ->
+                        tuyaBulbs = all.filter { it.isControllableLight }
                     }.onFailure { err ->
-                        errors.add(formatTuyaError("Tuya devices", err))
+                        errors.add(formatTuyaError("Tuya", err))
                     }
                 } else {
                     tuyaBulbs = emptyList()
                 }
 
                 if (leproResult != null) {
-                    leproResult.onSuccess { discoveredLepro ->
-                        leproBulbs = discoveredLepro
+                    leproResult.onSuccess { discovered ->
+                        leproBulbs = discovered
                     }.onFailure { err ->
-                        errors.add(formatLeproError("Lepro devices", err))
+                        errors.add(formatLeproError("Lepro+", err))
                     }
                 } else {
                     leproBulbs = emptyList()
@@ -225,7 +238,6 @@ internal fun LightingScreen(
                 if (errors.isNotEmpty()) {
                     inlineError = errors.joinToString("\n\n")
                 }
-
                 hasLoadedOnce = true
             } finally {
                 isRefreshing = false
@@ -234,42 +246,110 @@ internal fun LightingScreen(
     }
 
     LaunchedEffect(Unit) {
+        LightingSceneStore.ensureLoaded(context)
         LightingAutomationManager.syncAllSchedules(context)
-        if (tuyaCredentials.isConfigured || leproCredentials.isConfigured) {
-            refreshAll(tuyaCredentials, leproCredentials)
-        }
+        refreshAll()
     }
 
-    val tuyaBulbsByRoom = remember(tuyaBulbs, tuyaRoomAssignments) {
-        tuyaBulbs.groupBy { device ->
-            TuyaPrefs.resolveRoom(
-                assignments = tuyaRoomAssignments,
-                itemKey = TuyaPrefs.bulbAssignmentKey(device.id),
-                itemName = device.name
-            )
-        }
-    }
-    val leproBulbsByRoom = remember(leproBulbs, leproRoomAssignments) {
-        leproBulbs.groupBy { device ->
-            LeproPrefs.resolveRoom(
-                assignments = leproRoomAssignments,
-                itemKey = LeproPrefs.bulbAssignmentKey(device.id),
-                itemName = device.name
-            )
-        }
-    }
-
-    val currentRoomTuyaBulbs = tuyaBulbsByRoom[selectedRoom].orEmpty()
-    val currentRoomLeproBulbs = leproBulbsByRoom[selectedRoom].orEmpty()
-    val currentRoomTotalCount = currentRoomTuyaBulbs.size + currentRoomLeproBulbs.size
-    val totalLightCount = tuyaBulbs.size + leproBulbs.size
-
-    fun toggleTuyaBulb(device: TuyaDevice, turnOn: Boolean) {
-        if (!device.canTogglePower) {
-            statusBanner = null
-            inlineError = "${device.name} does not expose a supported power control (IR command, switch_led, switch_1, switch, or power)."
+    fun setAllLightsPower(turnOn: Boolean) {
+        val tuyaTargets = tuyaBulbs.filter { it.canTogglePower }
+        val leproTargets = leproBulbs
+        val totalTargets = tuyaTargets.size + leproTargets.size
+        if (totalTargets == 0) {
+            statusBanner = "No synced lights yet. Open Setup to connect Tuya or Lepro+."
             return
         }
+
+        scope.launch {
+            isBulkCommandRunning = true
+            inlineError = null
+            statusBanner = null
+            try {
+                val (tuyaResults, leproOutcome) = coroutineScope {
+                    val tuyaDeferred: Deferred<List<Pair<TuyaDevice, Result<Boolean>>>> = async {
+                        tuyaTargets.map { device ->
+                            async<Pair<TuyaDevice, Result<Boolean>>> {
+                                val res = runCatching {
+                                    sharedTuyaClient.toggleDevicePower(
+                                        credentials = tuyaCredentials,
+                                        device = device,
+                                        turnOn = turnOn,
+                                    )
+                                }
+                                device to res
+                            }
+                        }.awaitAll()
+                    }
+                    val leproDeferred: Deferred<Result<Unit>>? =
+                        if (leproTargets.isNotEmpty() && leproCredentials.isConfigured) {
+                            async<Result<Unit>> {
+                                runCatching {
+                                    sharedLeproClient.setDevicesPower(
+                                        context = context,
+                                        credentials = leproCredentials,
+                                        deviceIds = leproTargets.map { it.id },
+                                        isOn = turnOn,
+                                    )
+                                }
+                            }
+                        } else {
+                            null
+                        }
+                    tuyaDeferred.await() to leproDeferred?.await()
+                }
+
+                val succeededTuyaIds = tuyaResults
+                    .filter { it.second.isSuccess }
+                    .map { it.first.id }
+                    .toSet()
+                if (succeededTuyaIds.isNotEmpty()) {
+                    tuyaBulbs = tuyaBulbs.map { item ->
+                        if (item.id in succeededTuyaIds) item.withUpdatedPowerState(turnOn) else item
+                    }
+                }
+                if (irSpotDevice != null && irSpotDevice.id in succeededTuyaIds) {
+                    val preset = if (turnOn) SpotlightPreset.WARM_WHITE else SpotlightPreset.OFF
+                    LightingSceneStore.updateShadowState(
+                        context,
+                        SpotlightShadowState(
+                            activeColorKey = preset.key,
+                            activeColorLabel = preset.label,
+                            updatedAtMillis = System.currentTimeMillis(),
+                        ),
+                    )
+                }
+
+                var succeededLeproCount = 0
+                val failures = mutableListOf<String>()
+                tuyaResults.forEach { (device, res) ->
+                    res.exceptionOrNull()?.let { failures.add(formatTuyaError(device.name, it)) }
+                }
+                leproOutcome?.onSuccess {
+                    val ids = leproTargets.map { it.id }.toSet()
+                    leproBulbs = leproBulbs.map { item ->
+                        if (item.id in ids) item.copy(isOn = turnOn, online = true) else item
+                    }
+                    succeededLeproCount = leproTargets.size
+                }?.onFailure { err ->
+                    failures.add(formatLeproError("Lepro+", err))
+                }
+
+                if (failures.isNotEmpty()) {
+                    inlineError = failures.joinToString("\n\n")
+                }
+                val totalOk = succeededTuyaIds.size + succeededLeproCount
+                if (totalOk > 0) {
+                    val verb = if (turnOn) "on" else "off"
+                    statusBanner = "Turned $verb $totalOk/$totalTargets lights."
+                }
+            } finally {
+                isBulkCommandRunning = false
+            }
+        }
+    }
+
+    fun toggleTuyaBulb(device: TuyaDevice, turnOn: Boolean) {
+        if (!device.canTogglePower) return
         scope.launch {
             busyTuyaDeviceIds = busyTuyaDeviceIds + device.id
             inlineError = null
@@ -278,51 +358,24 @@ internal fun LightingScreen(
                 sharedTuyaClient.toggleDevicePower(
                     credentials = tuyaCredentials,
                     device = device,
-                    turnOn = turnOn
+                    turnOn = turnOn,
                 )
                 tuyaBulbs = tuyaBulbs.map { item ->
                     if (item.id == device.id) item.withUpdatedPowerState(turnOn) else item
                 }
+                if (device.id == irSpotDevice?.id) {
+                    val preset = if (turnOn) SpotlightPreset.WARM_WHITE else SpotlightPreset.OFF
+                    LightingSceneStore.updateShadowState(
+                        context,
+                        SpotlightShadowState(
+                            activeColorKey = preset.key,
+                            activeColorLabel = preset.label,
+                            updatedAtMillis = System.currentTimeMillis(),
+                        ),
+                    )
+                }
                 statusBanner = "${device.name} turned ${if (turnOn) "on" else "off"}."
             } catch (e: Exception) {
-                statusBanner = null
-                inlineError = formatTuyaError(device.name, e)
-            } finally {
-                busyTuyaDeviceIds = busyTuyaDeviceIds - device.id
-            }
-        }
-    }
-
-    fun setTuyaBulbBrightness(device: TuyaDevice, targetPercent: Int) {
-        val brightnessCode = device.brightnessCode ?: return
-        val rawValue = device.percentToRawBrightness(targetPercent)
-        val switchCodeToTurnOn = if (!device.isOn) device.switchCode else null
-        scope.launch {
-            busyTuyaDeviceIds = busyTuyaDeviceIds + device.id
-            inlineError = null
-            statusBanner = null
-            try {
-                sharedTuyaClient.setDeviceBrightness(
-                    credentials = tuyaCredentials,
-                    deviceId = device.id,
-                    brightnessCode = brightnessCode,
-                    brightnessValue = rawValue,
-                    turnOnSwitchCode = switchCodeToTurnOn
-                )
-                tuyaBulbs = tuyaBulbs.map { item ->
-                    if (item.id == device.id) {
-                        var updated = item.withUpdatedStatus(brightnessCode, rawValue)
-                        if (switchCodeToTurnOn != null) {
-                            updated = updated.withUpdatedStatus(switchCodeToTurnOn, true)
-                        }
-                        updated
-                    } else {
-                        item
-                    }
-                }
-                statusBanner = "${device.name} brightness set to $targetPercent%."
-            } catch (e: Exception) {
-                statusBanner = null
                 inlineError = formatTuyaError(device.name, e)
             } finally {
                 busyTuyaDeviceIds = busyTuyaDeviceIds - device.id
@@ -340,14 +393,13 @@ internal fun LightingScreen(
                     context = context,
                     credentials = leproCredentials,
                     deviceId = device.id,
-                    isOn = turnOn
+                    isOn = turnOn,
                 )
                 leproBulbs = leproBulbs.map { item ->
                     if (item.id == device.id) item.copy(isOn = turnOn, online = true) else item
                 }
                 statusBanner = "${device.name} turned ${if (turnOn) "on" else "off"}."
             } catch (e: Exception) {
-                statusBanner = null
                 inlineError = formatLeproError(device.name, e)
             } finally {
                 busyLeproDeviceIds = busyLeproDeviceIds - device.id
@@ -355,129 +407,46 @@ internal fun LightingScreen(
         }
     }
 
-    fun setLeproBulbBrightness(device: LeproDevice, targetPercent: Int) {
-        val rawValue = LeproDevice.percentToRawBrightness(targetPercent)
-        val turnOnIfOff = !device.isOn
+    fun toggleSpotlightsViaShadow(turnOn: Boolean) {
+        if (isSpotlightsBusy) return
         scope.launch {
-            busyLeproDeviceIds = busyLeproDeviceIds + device.id
+            isSpotlightsBusy = true
             inlineError = null
             statusBanner = null
             try {
-                sharedLeproClient.setDeviceBrightness(
+                val preset = if (turnOn) SpotlightPreset.WARM_WHITE else SpotlightPreset.OFF
+                val result = LightingSceneStore.triggerSpotlightPreset(
                     context = context,
-                    credentials = leproCredentials,
-                    deviceId = device.id,
-                    brightnessPercent = targetPercent,
-                    turnOn = turnOnIfOff
+                    preset = preset,
+                    fallbackIrSpotDevice = irSpotDevice,
                 )
-                leproBulbs = leproBulbs.map { item ->
-                    if (item.id == device.id) {
-                        item.copy(
-                            isOn = if (turnOnIfOff) true else item.isOn,
-                            brightnessRaw = rawValue,
-                            online = true
-                        )
-                    } else {
-                        item
-                    }
+                result.onSuccess { msg ->
+                    statusBanner = msg
+                }.onFailure { err ->
+                    inlineError = err.message ?: "Spotlights command failed."
                 }
-                statusBanner = "${device.name} brightness set to $targetPercent%."
-            } catch (e: Exception) {
-                statusBanner = null
-                inlineError = formatLeproError(device.name, e)
             } finally {
-                busyLeproDeviceIds = busyLeproDeviceIds - device.id
+                isSpotlightsBusy = false
             }
         }
     }
 
-    fun setRoomPower(turnOn: Boolean) {
-        val tuyaTargets = currentRoomTuyaBulbs.filter { it.canTogglePower }
-        val leproTargets = currentRoomLeproBulbs
-        val totalTargets = tuyaTargets.size + leproTargets.size
-        if (totalTargets == 0) {
-            statusBanner = "No controllable lights in ${selectedRoom.label}."
-            return
-        }
+    fun activateSavedScene(scene: SavedLightingScene) {
+        if (activatingSceneId != null) return
         scope.launch {
-            isBulkCommandRunning = true
+            activatingSceneId = scene.id
             inlineError = null
             statusBanner = null
             try {
-                val (tuyaResults, leproOutcome) = coroutineScope {
-                    val tuyaDeferred = async {
-                        tuyaTargets.map { device ->
-                            async {
-                                val outcome = runCatching {
-                                    sharedTuyaClient.toggleDevicePower(
-                                        credentials = tuyaCredentials,
-                                        device = device,
-                                        turnOn = turnOn
-                                    )
-                                }
-                                device to outcome
-                            }
-                        }.awaitAll()
-                    }
-                    val leproDeferred = if (leproTargets.isNotEmpty() && leproCredentials.isConfigured) {
-                        async {
-                            runCatching {
-                                sharedLeproClient.setDevicesPower(
-                                    context = context,
-                                    credentials = leproCredentials,
-                                    deviceIds = leproTargets.map { it.id },
-                                    isOn = turnOn
-                                )
-                            }
-                        }
-                    } else {
-                        null
-                    }
-                    tuyaDeferred.await() to leproDeferred?.await()
-                }
-
-                val succeededTuyaIds = tuyaResults
-                    .filter { it.second.isSuccess }
-                    .map { it.first.id }
-                    .toSet()
-                if (succeededTuyaIds.isNotEmpty()) {
-                    tuyaBulbs = tuyaBulbs.map { item ->
-                        if (item.id in succeededTuyaIds) item.withUpdatedPowerState(turnOn) else item
-                    }
-                }
-
-                var succeededLeproCount = 0
-                val failures = mutableListOf<String>()
-
-                tuyaResults.forEach { (device, outcome) ->
-                    outcome.exceptionOrNull()?.let { err ->
-                        failures.add(formatTuyaError(device.name, err))
-                    }
-                }
-
-                if (leproOutcome != null) {
-                    leproOutcome.onSuccess {
-                        val targetIds = leproTargets.map { it.id }.toSet()
-                        leproBulbs = leproBulbs.map { item ->
-                            if (item.id in targetIds) item.copy(isOn = turnOn, online = true) else item
-                        }
-                        succeededLeproCount = leproTargets.size
-                    }.onFailure { err ->
-                        failures.add(formatLeproError("Lepro (${selectedRoom.label})", err))
-                    }
-                }
-
-                if (failures.isNotEmpty()) {
-                    inlineError = failures.joinToString("\n\n")
-                }
-
-                val totalSucceeded = succeededTuyaIds.size + succeededLeproCount
-                if (totalSucceeded > 0) {
-                    val action = if (turnOn) "on" else "off"
-                    statusBanner = "Turned $action $totalSucceeded/$totalTargets lights in ${selectedRoom.label}."
+                val outcome = LightingSceneStore.activateScene(context, scene)
+                if (outcome.success) {
+                    statusBanner = outcome.summary
+                    refreshAll()
+                } else {
+                    inlineError = outcome.summary
                 }
             } finally {
-                isBulkCommandRunning = false
+                activatingSceneId = null
             }
         }
     }
@@ -485,47 +454,34 @@ internal fun LightingScreen(
     Column(
         modifier = modifier
             .fillMaxSize()
-            .padding(horizontal = 16.dp)
+            .padding(horizontal = 16.dp),
     ) {
-        // Top bar: Back, Title, Refresh, Lepro Settings, Tuya Settings Gear
+        // Header: "Lighting" on the left, prominent "Setup" button on the right
         Row(
             modifier = Modifier
                 .fillMaxWidth()
                 .padding(top = 12.dp, bottom = 10.dp),
             verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(6.dp)
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
         ) {
-            OutlinedButton(
-                onClick = onBack,
-                shape = RoundedCornerShape(12.dp),
-                contentPadding = PaddingValues(horizontal = 10.dp, vertical = 8.dp)
-            ) {
-                Text("← Back", fontSize = 13.sp)
-            }
-
             Column(modifier = Modifier.weight(1f)) {
                 Text(
                     text = "Lighting",
-                    style = MaterialTheme.typography.titleLarge,
+                    style = MaterialTheme.typography.headlineSmall,
                     fontWeight = FontWeight.Bold,
                     maxLines = 1,
-                    overflow = TextOverflow.Ellipsis
+                    overflow = TextOverflow.Ellipsis,
                 )
                 Text(
                     text = when {
-                        !anyConfigured -> "Configure Tuya or Lepro+"
-                        isRefreshing -> "Syncing clouds…"
-                        tuyaCredentials.isConfigured && leproCredentials.isConfigured ->
-                            "$totalLightCount lights • ${tuyaBulbs.size} Tuya, ${leproBulbs.size} Lepro+"
-                        leproCredentials.isConfigured ->
-                            "Lepro+ EU • ${leproBulbs.size} ${if (leproBulbs.size == 1) "light" else "lights"}"
-                        else ->
-                            "Tuya EU • ${tuyaBulbs.size} ${if (tuyaBulbs.size == 1) "light" else "lights"}"
+                        !anyConfigured -> "Open Setup to connect Tuya or Lepro+"
+                        isRefreshing -> "Syncing lights…"
+                        else -> "$totalLightCount ${if (totalLightCount == 1) "light" else "lights"} • ${savedScenes.size} ${if (savedScenes.size == 1) "scene" else "scenes"}"
                     },
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                     maxLines = 1,
-                    overflow = TextOverflow.Ellipsis
+                    overflow = TextOverflow.Ellipsis,
                 )
             }
 
@@ -533,134 +489,64 @@ internal fun LightingScreen(
                 onClick = { refreshAll() },
                 enabled = anyConfigured && !isRefreshing,
                 shape = RoundedCornerShape(12.dp),
-                contentPadding = PaddingValues(horizontal = 10.dp, vertical = 8.dp)
+                contentPadding = PaddingValues(horizontal = 10.dp, vertical = 8.dp),
             ) {
                 if (isRefreshing) {
                     CircularProgressIndicator(
                         modifier = Modifier.size(16.dp),
-                        strokeWidth = 2.dp
+                        strokeWidth = 2.dp,
                     )
                 } else {
                     Text("↻", fontSize = 16.sp)
                 }
             }
 
-            OutlinedButton(
-                onClick = { showLeproSettingsDialog = true },
+            Button(
+                onClick = onOpenSetup,
                 shape = RoundedCornerShape(12.dp),
-                border = if (leproCredentials.isConfigured) {
-                    BorderStroke(1.dp, BulbOnGold.copy(alpha = 0.8f))
-                } else {
-                    BorderStroke(1.dp, MaterialTheme.colorScheme.outline)
-                },
-                contentPadding = PaddingValues(horizontal = 10.dp, vertical = 8.dp)
+                contentPadding = PaddingValues(horizontal = 14.dp, vertical = 8.dp),
             ) {
-                Text("Lepro", fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
-            }
-
-            OutlinedButton(
-                onClick = { showTuyaSettingsDialog = true },
-                shape = RoundedCornerShape(12.dp),
-                contentPadding = PaddingValues(horizontal = 10.dp, vertical = 8.dp)
-            ) {
-                Text("⚙", fontSize = 16.sp)
+                Text("⚙ Setup", fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
             }
         }
 
-        // Room Tabs: Living Room | Bedroom
-        Surface(
-            modifier = Modifier.fillMaxWidth(),
-            shape = RoundedCornerShape(14.dp),
-            color = MaterialTheme.colorScheme.surface,
-            border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant)
-        ) {
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(4.dp),
-                horizontalArrangement = Arrangement.spacedBy(6.dp)
-            ) {
-                LightingRoom.entries.forEach { room ->
-                    val isSelected = room == selectedRoom
-                    val count = tuyaBulbsByRoom[room].orEmpty().size + leproBulbsByRoom[room].orEmpty().size
-                    val label = if (count > 0) "${room.label} ($count)" else room.label
-                    Surface(
-                        modifier = Modifier
-                            .weight(1f)
-                            .clip(RoundedCornerShape(10.dp))
-                            .clickable { selectedRoomKey = room.key },
-                        shape = RoundedCornerShape(10.dp),
-                        color = if (isSelected) {
-                            MaterialTheme.colorScheme.primaryContainer
-                        } else {
-                            Color.Transparent
-                        },
-                        border = if (isSelected) {
-                            BorderStroke(1.dp, MaterialTheme.colorScheme.primary)
-                        } else {
-                            null
-                        }
-                    ) {
-                        Box(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .padding(vertical = 10.dp, horizontal = 8.dp),
-                            contentAlignment = Alignment.Center
-                        ) {
-                            Text(
-                                text = label,
-                                style = MaterialTheme.typography.titleSmall,
-                                fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Medium,
-                                color = if (isSelected) {
-                                    MaterialTheme.colorScheme.onPrimaryContainer
-                                } else {
-                                    MaterialTheme.colorScheme.onSurfaceVariant
-                                },
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis
-                            )
-                        }
-                    }
-                }
-            }
-        }
-
-        Spacer(modifier = Modifier.height(10.dp))
-
-        // Master All On / All Off Buttons (controls both Tuya and Lepro+ lights in the active room)
+        // Master All Lights On / Off
         Row(
             modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.spacedBy(10.dp)
+            horizontalArrangement = Arrangement.spacedBy(10.dp),
         ) {
             Button(
-                onClick = { setRoomPower(true) },
-                enabled = anyConfigured && currentRoomTotalCount > 0 && !isBulkCommandRunning && !isRefreshing,
+                onClick = { setAllLightsPower(true) },
+                enabled = anyConfigured && totalLightCount > 0 && !isBulkCommandRunning && !isRefreshing,
                 modifier = Modifier.weight(1f),
                 shape = RoundedCornerShape(14.dp),
-                contentPadding = PaddingValues(vertical = 12.dp)
+                contentPadding = PaddingValues(vertical = 12.dp),
             ) {
                 Text(
-                    text = if (isBulkCommandRunning) "Working…" else "☀ All On",
-                    fontWeight = FontWeight.SemiBold
+                    text = if (isBulkCommandRunning) "Working…" else "☀ All Lights On",
+                    fontWeight = FontWeight.SemiBold,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
                 )
             }
             OutlinedButton(
-                onClick = { setRoomPower(false) },
-                enabled = anyConfigured && currentRoomTotalCount > 0 && !isBulkCommandRunning && !isRefreshing,
+                onClick = { setAllLightsPower(false) },
+                enabled = anyConfigured && totalLightCount > 0 && !isBulkCommandRunning && !isRefreshing,
                 modifier = Modifier.weight(1f),
                 shape = RoundedCornerShape(14.dp),
-                contentPadding = PaddingValues(vertical = 12.dp)
+                contentPadding = PaddingValues(vertical = 12.dp),
             ) {
                 Text(
-                    text = "☾ All Off",
-                    fontWeight = FontWeight.SemiBold
+                    text = "☾ All Lights Off",
+                    fontWeight = FontWeight.SemiBold,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
                 )
             }
         }
 
         Spacer(modifier = Modifier.height(10.dp))
 
-        // Pinned error / status banners so HTTP/MQTT failures are always immediately visible
         if (!inlineError.isNullOrBlank()) {
             InlineErrorCard(
                 title = "Lighting Error",
@@ -668,9 +554,11 @@ internal fun LightingScreen(
                 onDismiss = { inlineError = null },
                 onRetry = if (anyConfigured) {
                     { refreshAll() }
-                } else null
+                } else {
+                    null
+                },
             )
-            Spacer(modifier = Modifier.height(10.dp))
+            Spacer(modifier = Modifier.height(8.dp))
         }
 
         if (!statusBanner.isNullOrBlank()) {
@@ -678,598 +566,417 @@ internal fun LightingScreen(
                 modifier = Modifier.fillMaxWidth(),
                 shape = RoundedCornerShape(12.dp),
                 color = SuccessBgDark,
-                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline)
+                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline),
             ) {
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
                         .padding(horizontal = 12.dp, vertical = 8.dp),
                     verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.SpaceBetween
+                    horizontalArrangement = Arrangement.SpaceBetween,
                 ) {
                     Text(
                         text = statusBanner.orEmpty(),
                         modifier = Modifier.weight(1f),
                         style = MaterialTheme.typography.bodySmall,
-                        color = SuccessTextLight
+                        color = SuccessTextLight,
                     )
                     TextButton(
                         onClick = { statusBanner = null },
-                        contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp)
+                        contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp),
                     ) {
                         Text("OK", style = MaterialTheme.typography.labelMedium)
                     }
                 }
             }
-            Spacer(modifier = Modifier.height(10.dp))
+            Spacer(modifier = Modifier.height(8.dp))
         }
 
         LazyColumn(
             modifier = Modifier
                 .weight(1f)
                 .fillMaxWidth(),
-            contentPadding = PaddingValues(bottom = 28.dp),
-            verticalArrangement = Arrangement.spacedBy(12.dp)
+            contentPadding = PaddingValues(bottom = 24.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp),
         ) {
-            item(key = "cinema_mode_card") {
-                CinemaModeCard(
-                    onOpenStreaming = onOpenStreaming,
-                    onLightsChanged = {
-                        if (anyConfigured) {
-                            refreshAll(tuyaCredentials, leproCredentials)
-                        }
+            // Section 1: Saved Scenes Grid
+            item(key = "scenes_header") {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                ) {
+                    Text(
+                        text = "Saved Scenes",
+                        style = MaterialTheme.typography.titleMedium,
+                        fontWeight = FontWeight.Bold,
+                    )
+                    TextButton(
+                        onClick = onOpenSetup,
+                        contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp),
+                    ) {
+                        Text("Manage →", fontSize = 12.sp)
                     }
-                )
+                }
             }
 
-            item(key = "lighting_automations_card") {
-                LightingAutomationsCard(
-                    automations = automations,
-                    runningAutomationId = runningAutomationId,
-                    onToggleEnabled = { automation, enabled ->
-                        automations = LightingAutomationManager.setAutomationEnabled(
-                            context = context,
-                            automationId = automation.id,
-                            enabled = enabled,
-                        )
-                        statusBanner = if (enabled) {
-                            "Scheduled '${automation.name}' daily at ${automation.formattedTime()}."
-                        } else {
-                            "Disabled '${automation.name}'."
-                        }
-                    },
-                    onEdit = { automation ->
-                        isCreatingNewAutomation = false
-                        editingAutomation = automation
-                    },
-                    onRunNow = { automation ->
-                        if (runningAutomationId != null) return@LightingAutomationsCard
-                        scope.launch {
-                            runningAutomationId = automation.id
-                            inlineError = null
-                            statusBanner = null
-                            try {
-                                val res = LightingAutomationManager.executeAutomation(context, automation)
-                                LightingAutomationManager.recordLastRunSummary(context, automation.id, res.summary)
-                                automations = LightingAutomationManager.loadAutomations(context)
-                                if (res.success) {
-                                    statusBanner = res.summary
-                                    if (anyConfigured) {
-                                        refreshAll(tuyaCredentials, leproCredentials)
-                                    }
-                                } else {
-                                    inlineError = res.summary
-                                }
-                            } finally {
-                                runningAutomationId = null
+            if (savedScenes.isEmpty()) {
+                item(key = "scenes_empty") {
+                    Card(
+                        onClick = onOpenSetup,
+                        modifier = Modifier.fillMaxWidth(),
+                        shape = RoundedCornerShape(16.dp),
+                        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+                        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+                    ) {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(14.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                        ) {
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    text = "No saved scenes yet",
+                                    style = MaterialTheme.typography.titleSmall,
+                                    fontWeight = FontWeight.SemiBold,
+                                )
+                                Text(
+                                    text = "Open Setup to dial in lights and snapshot a scene.",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                )
                             }
+                            Text(
+                                text = "›",
+                                style = MaterialTheme.typography.headlineSmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
                         }
-                    },
-                    onAddNew = {
-                        isCreatingNewAutomation = true
-                        editingAutomation = LightingAutomation(
-                            id = LightingAutomationManager.newAutomationId(),
-                            name = "Evening Lights On",
-                            enabled = true,
-                            hour = 19,
-                            minute = 30,
-                            turnOn = true,
-                            targetScope = AutomationTargetScope.ALL_LIGHTS,
-                        )
-                    },
-                )
+                    }
+                }
+            } else {
+                val sceneRows = savedScenes.chunked(2)
+                items(sceneRows, key = { row -> row.joinToString("_") { it.id } }) { rowScenes ->
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                    ) {
+                        rowScenes.forEach { scene ->
+                            SavedSceneTileCard(
+                                scene = scene,
+                                isActivating = activatingSceneId == scene.id,
+                                enabled = activatingSceneId == null,
+                                onClick = { activateSavedScene(scene) },
+                                modifier = Modifier.weight(1f),
+                            )
+                        }
+                        if (rowScenes.size == 1) {
+                            Spacer(modifier = Modifier.weight(1f))
+                        }
+                    }
+                }
+            }
+
+            // Section 2: Quick Power Controls (Simple On / Off toggles only)
+            item(key = "lights_header") {
+                Spacer(modifier = Modifier.height(4.dp))
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                ) {
+                    Text(
+                        text = "Lights & Groups",
+                        style = MaterialTheme.typography.titleMedium,
+                        fontWeight = FontWeight.Bold,
+                    )
+                    Text(
+                        text = "Quick On / Off",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
+            }
+
+            // Dedicated IR Spotlights quick toggle when no synced IR Spot device is in tuyaBulbs yet
+            if (irSpotDevice == null && tuyaCredentials.isConfigured) {
+                item(key = "ir_spotlights_shadow_row") {
+                    SimpleLightToggleRow(
+                        title = "IR Spotlights",
+                        subtitle = "IR Shadow State • ${spotlightShadow.activeColorLabel}",
+                        isOn = spotlightShadow.isOn,
+                        isOnline = true,
+                        isBusy = isSpotlightsBusy || isBulkCommandRunning,
+                        onToggle = { checked -> toggleSpotlightsViaShadow(checked) },
+                    )
+                }
             }
 
             if (!anyConfigured) {
-                item(key = "setup_card") {
+                item(key = "setup_prompt") {
                     Card(
+                        onClick = onOpenSetup,
                         modifier = Modifier.fillMaxWidth(),
-                        shape = RoundedCornerShape(18.dp),
+                        shape = RoundedCornerShape(16.dp),
                         colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
-                        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant)
+                        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
                     ) {
                         Column(
                             modifier = Modifier.padding(16.dp),
-                            verticalArrangement = Arrangement.spacedBy(10.dp)
+                            verticalArrangement = Arrangement.spacedBy(6.dp),
                         ) {
                             Text(
-                                text = "Connect Smart Lighting Clouds",
-                                style = MaterialTheme.typography.titleMedium,
-                                fontWeight = FontWeight.SemiBold
+                                text = "Connect Smart Lighting",
+                                style = MaterialTheme.typography.titleSmall,
+                                fontWeight = FontWeight.SemiBold,
                             )
                             Text(
-                                text = "Connect Tuya Cloud (EU) for Tuya bulbs & IR lights, and/or Lepro+ for your Lepro smart bulbs.",
-                                style = MaterialTheme.typography.bodyMedium,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                                text = "Tap Setup to connect Tuya Cloud and Lepro+, map IR Spotlight scenes, and snapshot your rooms.",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
                             )
-                            Button(
-                                onClick = { showTuyaSettingsDialog = true },
-                                modifier = Modifier.fillMaxWidth(),
-                                shape = RoundedCornerShape(12.dp)
-                            ) {
-                                Text("⚙ Open Tuya Settings")
-                            }
-                            OutlinedButton(
-                                onClick = { showLeproSettingsDialog = true },
-                                modifier = Modifier.fillMaxWidth(),
-                                shape = RoundedCornerShape(12.dp)
-                            ) {
-                                Text("💡 Open Lepro+ Settings")
-                            }
                         }
                     }
                 }
+            } else if (totalLightCount == 0) {
+                item(key = "lights_empty") {
+                    EmptySectionCard(
+                        text = if (isRefreshing && !hasLoadedOnce) {
+                            "Loading Tuya & Lepro+ lights…"
+                        } else {
+                            "No controllable lights found. Tap ↻ to refresh or open Setup."
+                        },
+                    )
+                }
             } else {
-                // Combined Lights Section (Tuya + Lepro+)
-                item(key = "bulbs_header") {
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.SpaceBetween
-                    ) {
-                        Text(
-                            text = "Lights — ${selectedRoom.label}",
-                            style = MaterialTheme.typography.titleMedium,
-                            fontWeight = FontWeight.Bold
-                        )
-                        Text(
-                            text = "$currentRoomTotalCount ${if (currentRoomTotalCount == 1) "light" else "lights"}",
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant
-                        )
+                items(tuyaBulbs, key = { "simple_tuya_${it.id}" }) { device ->
+                    val room = TuyaPrefs.resolveRoom(
+                        assignments = tuyaRoomAssignments,
+                        itemKey = TuyaPrefs.bulbAssignmentKey(device.id),
+                        itemName = device.name,
+                    )
+                    val isSpot = device.id == irSpotDevice?.id
+                    val subtitle = buildString {
+                        append(room.label)
+                        if (isSpot) {
+                            append(" • IR (${spotlightShadow.activeColorLabel})")
+                        } else if (device.usesInfraredApi || device.isIrLightDevice) {
+                            append(" • IR")
+                        } else {
+                            append(" • Tuya")
+                        }
+                        if (!device.online) {
+                            append(" • Offline")
+                        }
                     }
+                    SimpleLightToggleRow(
+                        title = device.name,
+                        subtitle = subtitle,
+                        isOn = if (isSpot) spotlightShadow.isOn else device.isOn,
+                        isOnline = device.online,
+                        isBusy = device.id in busyTuyaDeviceIds || isBulkCommandRunning,
+                        enabled = device.canTogglePower,
+                        onToggle = { checked -> toggleTuyaBulb(device, checked) },
+                    )
                 }
 
-                if (currentRoomTotalCount == 0) {
-                    item(key = "bulbs_empty") {
-                        val otherRoomCount = tuyaBulbsByRoom[selectedRoom.other()].orEmpty().size +
-                            leproBulbsByRoom[selectedRoom.other()].orEmpty().size
-                        EmptySectionCard(
-                            text = when {
-                                isRefreshing && !hasLoadedOnce -> "Loading Tuya & Lepro+ lights…"
-                                otherRoomCount > 0 ->
-                                    "No lights assigned to ${selectedRoom.label}. Check ${selectedRoom.other().label} ($otherRoomCount) to reassign lights here."
-                                else ->
-                                    "No controllable lights found. Tap ↻ to refresh or check your Tuya / Lepro+ settings."
-                            }
-                        )
+                items(leproBulbs, key = { "simple_lepro_${it.id}" }) { device ->
+                    val room = LeproPrefs.resolveRoom(
+                        assignments = leproRoomAssignments,
+                        itemKey = LeproPrefs.bulbAssignmentKey(device.id),
+                        itemName = device.name,
+                    )
+                    val subtitle = buildString {
+                        append(room.label)
+                        append(" • Lepro+")
+                        if (!device.online) {
+                            append(" • Offline")
+                        }
                     }
-                } else {
-                    items(currentRoomTuyaBulbs, key = { "tuya_${it.id}" }) { device ->
-                        BulbControlCard(
-                            device = device,
-                            assignedRoom = selectedRoom,
-                            isBusy = device.id in busyTuyaDeviceIds || isBulkCommandRunning,
-                            onToggle = { turnOn -> toggleTuyaBulb(device, turnOn) },
-                            onBrightnessCommit = { percent -> setTuyaBulbBrightness(device, percent) },
-                            onAssignRoom = { targetRoom ->
-                                tuyaRoomAssignments = TuyaPrefs.setRoomAssignment(
-                                    context = context,
-                                    itemKey = TuyaPrefs.bulbAssignmentKey(device.id),
-                                    room = targetRoom
-                                )
-                            }
-                        )
-                    }
-
-                    items(currentRoomLeproBulbs, key = { "lepro_${it.id}" }) { device ->
-                        LeproBulbControlCard(
-                            device = device,
-                            assignedRoom = selectedRoom,
-                            isBusy = device.id in busyLeproDeviceIds || isBulkCommandRunning,
-                            onToggle = { turnOn -> toggleLeproBulb(device, turnOn) },
-                            onBrightnessCommit = { percent -> setLeproBulbBrightness(device, percent) },
-                            onAssignRoom = { targetRoom ->
-                                leproRoomAssignments = LeproPrefs.setRoomAssignment(
-                                    context = context,
-                                    itemKey = LeproPrefs.bulbAssignmentKey(device.id),
-                                    room = targetRoom
-                                )
-                            }
-                        )
-                    }
+                    SimpleLightToggleRow(
+                        title = device.name,
+                        subtitle = subtitle,
+                        isOn = device.isOn,
+                        isOnline = device.online,
+                        isBusy = device.id in busyLeproDeviceIds || isBulkCommandRunning,
+                        onToggle = { checked -> toggleLeproBulb(device, checked) },
+                    )
                 }
             }
         }
     }
-
-    if (showTuyaSettingsDialog) {
-        TuyaSettingsDialog(
-            initialCredentials = tuyaCredentials,
-            onDismiss = { showTuyaSettingsDialog = false },
-            onSave = { accessId, accessSecret, userUid ->
-                val saved = TuyaPrefs.saveCredentials(
-                    context = context,
-                    accessId = accessId,
-                    accessSecret = accessSecret,
-                    userUid = userUid
-                )
-                sharedTuyaClient.invalidateToken()
-                tuyaCredentials = saved
-                showTuyaSettingsDialog = false
-                if (saved.isConfigured) {
-                    refreshAll(tuyaCreds = saved, leproCreds = leproCredentials)
-                }
-            }
-        )
-    }
-
-    if (showLeproSettingsDialog) {
-        LeproSettingsDialog(
-            initialCredentials = leproCredentials,
-            onDismiss = { showLeproSettingsDialog = false },
-            onSaveAndConnected = { savedCreds, discoveredDevices ->
-                leproCredentials = savedCreds
-                leproBulbs = discoveredDevices
-                hasLoadedOnce = true
-                inlineError = null
-                statusBanner = "Connected to Lepro+ (${discoveredDevices.size} ${if (discoveredDevices.size == 1) "bulb" else "bulbs"})."
-                showLeproSettingsDialog = false
-            }
-        )
-    }
-
-    editingAutomation?.let { draft ->
-        LightingAutomationEditorDialog(
-            initialAutomation = draft,
-            isNew = isCreatingNewAutomation,
-            tuyaBulbs = tuyaBulbs,
-            leproBulbs = leproBulbs,
-            onDismiss = {
-                editingAutomation = null
-                isCreatingNewAutomation = false
-            },
-            onSave = { updated ->
-                automations = LightingAutomationManager.upsertAutomation(context, updated)
-                statusBanner = if (updated.enabled) {
-                    "Saved '${updated.name}' (${updated.formattedTime()} • ${updated.targetDescription()})."
-                } else {
-                    "Saved '${updated.name}' (disabled)."
-                }
-                editingAutomation = null
-                isCreatingNewAutomation = false
-            },
-            onDelete = if (!isCreatingNewAutomation) {
-                {
-                    automations = LightingAutomationManager.deleteAutomation(context, draft.id)
-                    statusBanner = "Deleted '${draft.name}'."
-                    editingAutomation = null
-                    isCreatingNewAutomation = false
-                }
-            } else {
-                null
-            },
-        )
-    }
 }
 
 @Composable
-private fun BulbControlCard(
-    device: TuyaDevice,
-    assignedRoom: LightingRoom,
-    isBusy: Boolean,
-    onToggle: (Boolean) -> Unit,
-    onBrightnessCommit: (Int) -> Unit,
-    onAssignRoom: (LightingRoom) -> Unit
+private fun SavedSceneTileCard(
+    scene: SavedLightingScene,
+    isActivating: Boolean,
+    enabled: Boolean,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier,
 ) {
-    var sliderValue by remember(device.id, device.brightnessPercent) {
-        mutableFloatStateOf(device.brightnessPercent.toFloat())
-    }
-    var isDraggingSlider by remember(device.id) { mutableStateOf(false) }
-
-    val displayPercent = sliderValue.roundToInt().coerceIn(1, 100)
-    val borderColor = if (device.isOn) {
-        BulbOnGold.copy(alpha = 0.65f)
-    } else {
-        MaterialTheme.colorScheme.outlineVariant
-    }
+    val spotPreset = SpotlightPreset.fromKey(scene.spotlightState?.activeColorKey)
+    val accentColor = spotPreset?.let { Color(it.swatchHex) } ?: BulbOnGold
 
     Card(
-        modifier = Modifier.fillMaxWidth(),
-        shape = RoundedCornerShape(18.dp),
+        onClick = onClick,
+        enabled = enabled,
+        modifier = modifier,
+        shape = RoundedCornerShape(16.dp),
         colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
-        border = BorderStroke(1.dp, borderColor)
+        border = BorderStroke(1.dp, accentColor.copy(alpha = 0.55f)),
     ) {
         Column(
-            modifier = Modifier.padding(14.dp),
-            verticalArrangement = Arrangement.spacedBy(10.dp)
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(12.dp),
+            verticalArrangement = Arrangement.spacedBy(6.dp),
         ) {
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(12.dp)
+                horizontalArrangement = Arrangement.SpaceBetween,
             ) {
                 Box(
                     modifier = Modifier
-                        .size(42.dp)
+                        .size(12.dp)
                         .clip(CircleShape)
-                        .background(
-                            if (device.isOn) BulbOnGold.copy(alpha = 0.22f)
-                            else MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.45f)
-                        ),
-                    contentAlignment = Alignment.Center
-                ) {
-                    Text(
-                        text = if (device.isOn) "☀" else "☾",
-                        fontSize = 19.sp,
-                        color = if (device.isOn) BulbOnGold else MaterialTheme.colorScheme.onSurfaceVariant
-                    )
-                }
-
-                Column(modifier = Modifier.weight(1f)) {
-                    Text(
-                        text = device.name,
-                        style = MaterialTheme.typography.titleMedium,
-                        fontWeight = FontWeight.SemiBold,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis
-                    )
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(6.dp)
-                    ) {
-                        Box(
-                            modifier = Modifier
-                                .size(8.dp)
-                                .clip(CircleShape)
-                                .background(if (device.online) OnlineGreen else OfflineMuted)
-                        )
-                        val stateSummary = buildString {
-                            append(if (device.online) "Online" else "Offline")
-                            if (device.usesInfraredApi || device.isIrLightDevice) {
-                                append(" • IR")
-                            }
-                            append(" • ")
-                            append(if (device.isOn) "On" else "Off")
-                            if (device.brightnessCode != null) {
-                                append(" • $displayPercent%")
-                            }
-                        }
-                        Text(
-                            text = stateSummary,
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis
-                        )
-                    }
-                }
-
-                if (isBusy) {
+                        .background(accentColor),
+                )
+                if (isActivating) {
                     CircularProgressIndicator(
-                        modifier = Modifier.size(22.dp),
-                        strokeWidth = 2.dp
+                        modifier = Modifier.size(16.dp),
+                        strokeWidth = 2.dp,
                     )
                 } else {
-                    Switch(
-                        checked = device.isOn,
-                        onCheckedChange = { checked -> onToggle(checked) },
-                        enabled = device.canTogglePower
+                    Text(
+                        text = "▶",
+                        fontSize = 12.sp,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
                 }
             }
-
-            if (device.brightnessCode != null) {
-                Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        Text(
-                            text = "Brightness",
-                            style = MaterialTheme.typography.labelMedium,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant
-                        )
-                        Text(
-                            text = "$displayPercent%",
-                            style = MaterialTheme.typography.labelMedium,
-                            fontWeight = FontWeight.SemiBold,
-                            color = if (isDraggingSlider || device.isOn) BulbOnGold else MaterialTheme.colorScheme.onSurfaceVariant
-                        )
-                    }
-                    Slider(
-                        value = sliderValue,
-                        onValueChange = { newVal ->
-                            isDraggingSlider = true
-                            sliderValue = newVal
-                        },
-                        onValueChangeFinished = {
-                            isDraggingSlider = false
-                            onBrightnessCommit(sliderValue.roundToInt().coerceIn(1, 100))
-                        },
-                        valueRange = 1f..100f,
-                        enabled = !isBusy,
-                        modifier = Modifier.fillMaxWidth()
-                    )
-                }
-            }
-
-            RoomAssignmentRow(
-                assignedRoom = assignedRoom,
-                onAssignRoom = onAssignRoom
+            Text(
+                text = scene.name,
+                style = MaterialTheme.typography.titleSmall,
+                fontWeight = FontWeight.Bold,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+            Text(
+                text = scene.subtitle(),
+                style = MaterialTheme.typography.labelSmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                maxLines = 2,
+                overflow = TextOverflow.Ellipsis,
             )
         }
     }
 }
 
 @Composable
-private fun LeproBulbControlCard(
-    device: LeproDevice,
-    assignedRoom: LightingRoom,
+private fun SimpleLightToggleRow(
+    title: String,
+    subtitle: String,
+    isOn: Boolean,
+    isOnline: Boolean,
     isBusy: Boolean,
+    enabled: Boolean = true,
     onToggle: (Boolean) -> Unit,
-    onBrightnessCommit: (Int) -> Unit,
-    onAssignRoom: (LightingRoom) -> Unit
 ) {
-    var sliderValue by remember(device.id, device.brightnessPercent) {
-        mutableFloatStateOf(device.brightnessPercent.toFloat())
-    }
-    var isDraggingSlider by remember(device.id) { mutableStateOf(false) }
-
-    val displayPercent = sliderValue.roundToInt().coerceIn(1, 100)
-    val borderColor = if (device.isOn) {
-        BulbOnGold.copy(alpha = 0.65f)
-    } else {
-        MaterialTheme.colorScheme.outlineVariant
-    }
-
     Card(
         modifier = Modifier.fillMaxWidth(),
-        shape = RoundedCornerShape(18.dp),
+        shape = RoundedCornerShape(16.dp),
         colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
-        border = BorderStroke(1.dp, borderColor)
+        border = BorderStroke(
+            width = 1.dp,
+            color = if (isOn) BulbOnGold.copy(alpha = 0.6f) else MaterialTheme.colorScheme.outlineVariant,
+        ),
     ) {
-        Column(
-            modifier = Modifier.padding(14.dp),
-            verticalArrangement = Arrangement.spacedBy(10.dp)
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 14.dp, vertical = 10.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(12.dp),
         ) {
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(12.dp)
+            Box(
+                modifier = Modifier
+                    .size(36.dp)
+                    .clip(CircleShape)
+                    .background(
+                        if (isOn) BulbOnGold.copy(alpha = 0.22f)
+                        else MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.45f),
+                    ),
+                contentAlignment = Alignment.Center,
             ) {
-                Box(
-                    modifier = Modifier
-                        .size(42.dp)
-                        .clip(CircleShape)
-                        .background(
-                            if (device.isOn) BulbOnGold.copy(alpha = 0.22f)
-                            else MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.45f)
-                        ),
-                    contentAlignment = Alignment.Center
-                ) {
-                    Text(
-                        text = if (device.isOn) "☀" else "☾",
-                        fontSize = 19.sp,
-                        color = if (device.isOn) BulbOnGold else MaterialTheme.colorScheme.onSurfaceVariant
-                    )
-                }
-
-                Column(modifier = Modifier.weight(1f)) {
-                    Text(
-                        text = device.name,
-                        style = MaterialTheme.typography.titleMedium,
-                        fontWeight = FontWeight.SemiBold,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis
-                    )
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(6.dp)
-                    ) {
-                        Box(
-                            modifier = Modifier
-                                .size(8.dp)
-                                .clip(CircleShape)
-                                .background(if (device.online) OnlineGreen else OfflineMuted)
-                        )
-                        val stateSummary = buildString {
-                            append(if (device.online) "Online" else "Offline")
-                            append(" • Lepro+")
-                            append(" • ")
-                            append(if (device.isOn) "On" else "Off")
-                            append(" • $displayPercent%")
-                        }
-                        Text(
-                            text = stateSummary,
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis
-                        )
-                    }
-                }
-
-                if (isBusy) {
-                    CircularProgressIndicator(
-                        modifier = Modifier.size(22.dp),
-                        strokeWidth = 2.dp
-                    )
-                } else {
-                    Switch(
-                        checked = device.isOn,
-                        onCheckedChange = { checked -> onToggle(checked) }
-                    )
-                }
+                Text(
+                    text = if (isOn) "☀" else "☾",
+                    fontSize = 16.sp,
+                    color = if (isOn) BulbOnGold else MaterialTheme.colorScheme.onSurfaceVariant,
+                )
             }
 
-            Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+            Column(modifier = Modifier.weight(1f)) {
+                Text(
+                    text = title,
+                    style = MaterialTheme.typography.titleSmall,
+                    fontWeight = FontWeight.SemiBold,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
                 Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
                 ) {
-                    Text(
-                        text = "Brightness",
-                        style = MaterialTheme.typography.labelMedium,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    Box(
+                        modifier = Modifier
+                            .size(7.dp)
+                            .clip(CircleShape)
+                            .background(if (isOnline) OnlineGreen else OfflineMuted),
                     )
                     Text(
-                        text = "$displayPercent%",
-                        style = MaterialTheme.typography.labelMedium,
-                        fontWeight = FontWeight.SemiBold,
-                        color = if (isDraggingSlider || device.isOn) BulbOnGold else MaterialTheme.colorScheme.onSurfaceVariant
+                        text = subtitle,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
                     )
                 }
-                Slider(
-                    value = sliderValue,
-                    onValueChange = { newVal ->
-                        isDraggingSlider = true
-                        sliderValue = newVal
-                    },
-                    onValueChangeFinished = {
-                        isDraggingSlider = false
-                        onBrightnessCommit(sliderValue.roundToInt().coerceIn(1, 100))
-                    },
-                    valueRange = 1f..100f,
-                    enabled = !isBusy,
-                    modifier = Modifier.fillMaxWidth()
-                )
             }
 
-            RoomAssignmentRow(
-                assignedRoom = assignedRoom,
-                onAssignRoom = onAssignRoom
-            )
+            if (isBusy) {
+                CircularProgressIndicator(
+                    modifier = Modifier.size(22.dp),
+                    strokeWidth = 2.dp,
+                )
+            } else {
+                Switch(
+                    checked = isOn,
+                    onCheckedChange = onToggle,
+                    enabled = enabled,
+                )
+            }
         }
     }
 }
 
 @Composable
-private fun RoomAssignmentRow(
+internal fun RoomAssignmentRow(
     assignedRoom: LightingRoom,
-    onAssignRoom: (LightingRoom) -> Unit
+    onAssignRoom: (LightingRoom) -> Unit,
 ) {
     Row(
         modifier = Modifier.fillMaxWidth(),
         verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(8.dp)
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
     ) {
         Text(
             text = "Room:",
             style = MaterialTheme.typography.labelMedium,
-            color = MaterialTheme.colorScheme.onSurfaceVariant
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
         )
         LightingRoom.entries.forEach { room ->
             val selected = room == assignedRoom
@@ -1285,8 +992,8 @@ private fun RoomAssignmentRow(
                 },
                 border = BorderStroke(
                     1.dp,
-                    if (selected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.outlineVariant
-                )
+                    if (selected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.outlineVariant,
+                ),
             ) {
                 Text(
                     text = room.label,
@@ -1297,7 +1004,7 @@ private fun RoomAssignmentRow(
                         MaterialTheme.colorScheme.onPrimaryContainer
                     } else {
                         MaterialTheme.colorScheme.onSurfaceVariant
-                    }
+                    },
                 )
             }
         }
@@ -1305,36 +1012,36 @@ private fun RoomAssignmentRow(
 }
 
 @Composable
-private fun InlineErrorCard(
+internal fun InlineErrorCard(
     title: String,
     message: String,
     onDismiss: () -> Unit,
-    onRetry: (() -> Unit)? = null
+    onRetry: (() -> Unit)? = null,
 ) {
     Surface(
         modifier = Modifier.fillMaxWidth(),
         shape = RoundedCornerShape(14.dp),
         color = ErrorBgDark,
-        border = BorderStroke(1.dp, ErrorBorderRed)
+        border = BorderStroke(1.dp, ErrorBorderRed),
     ) {
         Column(
             modifier = Modifier.padding(12.dp),
-            verticalArrangement = Arrangement.spacedBy(6.dp)
+            verticalArrangement = Arrangement.spacedBy(6.dp),
         ) {
             Text(
                 text = title,
                 style = MaterialTheme.typography.titleSmall,
                 fontWeight = FontWeight.Bold,
-                color = ErrorTextLight
+                color = ErrorTextLight,
             )
             Text(
                 text = message,
                 style = MaterialTheme.typography.bodySmall,
-                color = ErrorTextLight
+                color = ErrorTextLight,
             )
             Row(
                 modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.End
+                horizontalArrangement = Arrangement.End,
             ) {
                 if (onRetry != null) {
                     TextButton(onClick = onRetry) {
@@ -1350,27 +1057,27 @@ private fun InlineErrorCard(
 }
 
 @Composable
-private fun EmptySectionCard(text: String) {
+internal fun EmptySectionCard(text: String) {
     Card(
         modifier = Modifier.fillMaxWidth(),
         shape = RoundedCornerShape(16.dp),
         colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
-        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant)
+        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
     ) {
         Text(
             text = text,
             modifier = Modifier.padding(16.dp),
             style = MaterialTheme.typography.bodyMedium,
-            color = MaterialTheme.colorScheme.onSurfaceVariant
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
         )
     }
 }
 
 @Composable
-private fun LeproSettingsDialog(
+internal fun LeproSettingsDialog(
     initialCredentials: LeproCredentials,
     onDismiss: () -> Unit,
-    onSaveAndConnected: (credentials: LeproCredentials, devices: List<LeproDevice>) -> Unit
+    onSaveAndConnected: (credentials: LeproCredentials, devices: List<LeproDevice>) -> Unit,
 ) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
@@ -1384,7 +1091,7 @@ private fun LeproSettingsDialog(
 
     val draftCredentials = LeproCredentials(
         email = email.trim(),
-        password = password
+        password = password,
     )
 
     AlertDialog(
@@ -1392,7 +1099,7 @@ private fun LeproSettingsDialog(
         title = {
             Text(
                 text = "Lepro+ Cloud Settings",
-                fontWeight = FontWeight.Bold
+                fontWeight = FontWeight.Bold,
             )
         },
         text = {
@@ -1400,12 +1107,12 @@ private fun LeproSettingsDialog(
                 modifier = Modifier
                     .fillMaxWidth()
                     .verticalScroll(rememberScrollState()),
-                verticalArrangement = Arrangement.spacedBy(10.dp)
+                verticalArrangement = Arrangement.spacedBy(10.dp),
             ) {
                 Text(
                     text = "Endpoint: ${LeproCloudClient.DEFAULT_BASE_URL}\nUse your secondary Lepro+ account so your main app stays signed in. Stored locally on this device only.",
                     style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
 
                 OutlinedTextField(
@@ -1417,7 +1124,7 @@ private fun LeproSettingsDialog(
                     },
                     modifier = Modifier.fillMaxWidth(),
                     label = { Text("Lepro Email") },
-                    singleLine = true
+                    singleLine = true,
                 )
 
                 OutlinedTextField(
@@ -1438,11 +1145,11 @@ private fun LeproSettingsDialog(
                     trailingIcon = {
                         TextButton(
                             onClick = { showPassword = !showPassword },
-                            contentPadding = PaddingValues(horizontal = 8.dp)
+                            contentPadding = PaddingValues(horizontal = 8.dp),
                         ) {
                             Text(if (showPassword) "Hide" else "Show")
                         }
-                    }
+                    },
                 )
 
                 if (!testSuccessMessage.isNullOrBlank()) {
@@ -1450,13 +1157,13 @@ private fun LeproSettingsDialog(
                         modifier = Modifier.fillMaxWidth(),
                         shape = RoundedCornerShape(10.dp),
                         color = SuccessBgDark,
-                        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline)
+                        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline),
                     ) {
                         Text(
                             text = testSuccessMessage.orEmpty(),
                             modifier = Modifier.padding(10.dp),
                             style = MaterialTheme.typography.bodySmall,
-                            color = SuccessTextLight
+                            color = SuccessTextLight,
                         )
                     }
                 }
@@ -1466,13 +1173,13 @@ private fun LeproSettingsDialog(
                         modifier = Modifier.fillMaxWidth(),
                         shape = RoundedCornerShape(10.dp),
                         color = ErrorBgDark,
-                        border = BorderStroke(1.dp, ErrorBorderRed)
+                        border = BorderStroke(1.dp, ErrorBorderRed),
                     ) {
                         Text(
                             text = testErrorMessage.orEmpty(),
                             modifier = Modifier.padding(10.dp),
                             style = MaterialTheme.typography.bodySmall,
-                            color = ErrorTextLight
+                            color = ErrorTextLight,
                         )
                     }
                 }
@@ -1489,7 +1196,7 @@ private fun LeproSettingsDialog(
                             val saved = LeproPrefs.saveCredentials(
                                 context = context,
                                 email = draftCredentials.email,
-                                password = draftCredentials.password
+                                password = draftCredentials.password,
                             )
                             val result = sharedLeproClient.testConnection(context, saved)
                             testSuccessMessage = "Connected! Found ${result.deviceCount} bulb(s) via ${result.mqttHost}:${result.mqttPort}."
@@ -1501,12 +1208,12 @@ private fun LeproSettingsDialog(
                         }
                     }
                 },
-                enabled = draftCredentials.isConfigured && !isTesting
+                enabled = draftCredentials.isConfigured && !isTesting,
             ) {
                 if (isTesting) {
                     CircularProgressIndicator(
                         modifier = Modifier.size(16.dp),
-                        strokeWidth = 2.dp
+                        strokeWidth = 2.dp,
                     )
                     Spacer(modifier = Modifier.width(8.dp))
                     Text("Testing…")
@@ -1518,19 +1225,19 @@ private fun LeproSettingsDialog(
         dismissButton = {
             TextButton(
                 onClick = onDismiss,
-                enabled = !isTesting
+                enabled = !isTesting,
             ) {
                 Text("Cancel")
             }
-        }
+        },
     )
 }
 
 @Composable
-private fun TuyaSettingsDialog(
+internal fun TuyaSettingsDialog(
     initialCredentials: TuyaCredentials,
     onDismiss: () -> Unit,
-    onSave: (accessId: String, accessSecret: String, userUid: String) -> Unit
+    onSave: (accessId: String, accessSecret: String, userUid: String) -> Unit,
 ) {
     val scope = rememberCoroutineScope()
     var accessId by remember { mutableStateOf(initialCredentials.accessId) }
@@ -1545,7 +1252,7 @@ private fun TuyaSettingsDialog(
     val draftCredentials = TuyaCredentials(
         accessId = accessId.trim(),
         accessSecret = accessSecret.trim(),
-        userUid = userUid.trim()
+        userUid = userUid.trim(),
     )
 
     AlertDialog(
@@ -1553,7 +1260,7 @@ private fun TuyaSettingsDialog(
         title = {
             Text(
                 text = "Tuya Cloud Settings",
-                fontWeight = FontWeight.Bold
+                fontWeight = FontWeight.Bold,
             )
         },
         text = {
@@ -1561,12 +1268,12 @@ private fun TuyaSettingsDialog(
                 modifier = Modifier
                     .fillMaxWidth()
                     .verticalScroll(rememberScrollState()),
-                verticalArrangement = Arrangement.spacedBy(10.dp)
+                verticalArrangement = Arrangement.spacedBy(10.dp),
             ) {
                 Text(
                     text = "Endpoint: ${TuyaCloudClient.DEFAULT_BASE_URL}\nStored locally on this device only.",
                     style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
 
                 OutlinedTextField(
@@ -1578,7 +1285,7 @@ private fun TuyaSettingsDialog(
                     },
                     modifier = Modifier.fillMaxWidth(),
                     label = { Text("Access ID (Client ID)") },
-                    singleLine = true
+                    singleLine = true,
                 )
 
                 OutlinedTextField(
@@ -1599,11 +1306,11 @@ private fun TuyaSettingsDialog(
                     trailingIcon = {
                         TextButton(
                             onClick = { showSecret = !showSecret },
-                            contentPadding = PaddingValues(horizontal = 8.dp)
+                            contentPadding = PaddingValues(horizontal = 8.dp),
                         ) {
                             Text(if (showSecret) "Hide" else "Show")
                         }
-                    }
+                    },
                 )
 
                 OutlinedTextField(
@@ -1616,7 +1323,7 @@ private fun TuyaSettingsDialog(
                     modifier = Modifier.fillMaxWidth(),
                     label = { Text("User UID") },
                     placeholder = { Text("e.g. eu169...") },
-                    singleLine = true
+                    singleLine = true,
                 )
 
                 OutlinedButton(
@@ -1645,12 +1352,12 @@ private fun TuyaSettingsDialog(
                     },
                     enabled = draftCredentials.isConfigured && !isTesting,
                     modifier = Modifier.fillMaxWidth(),
-                    shape = RoundedCornerShape(12.dp)
+                    shape = RoundedCornerShape(12.dp),
                 ) {
                     if (isTesting) {
                         CircularProgressIndicator(
                             modifier = Modifier.size(16.dp),
-                            strokeWidth = 2.dp
+                            strokeWidth = 2.dp,
                         )
                         Spacer(modifier = Modifier.width(8.dp))
                         Text("Testing Connection…")
@@ -1664,13 +1371,13 @@ private fun TuyaSettingsDialog(
                         modifier = Modifier.fillMaxWidth(),
                         shape = RoundedCornerShape(10.dp),
                         color = SuccessBgDark,
-                        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline)
+                        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline),
                     ) {
                         Text(
                             text = testSuccessMessage.orEmpty(),
                             modifier = Modifier.padding(10.dp),
                             style = MaterialTheme.typography.bodySmall,
-                            color = SuccessTextLight
+                            color = SuccessTextLight,
                         )
                     }
                 }
@@ -1680,13 +1387,13 @@ private fun TuyaSettingsDialog(
                         modifier = Modifier.fillMaxWidth(),
                         shape = RoundedCornerShape(10.dp),
                         color = ErrorBgDark,
-                        border = BorderStroke(1.dp, ErrorBorderRed)
+                        border = BorderStroke(1.dp, ErrorBorderRed),
                     ) {
                         Text(
                             text = testErrorMessage.orEmpty(),
                             modifier = Modifier.padding(10.dp),
                             style = MaterialTheme.typography.bodySmall,
-                            color = ErrorTextLight
+                            color = ErrorTextLight,
                         )
                     }
                 }
@@ -1695,7 +1402,7 @@ private fun TuyaSettingsDialog(
         confirmButton = {
             Button(
                 onClick = { onSave(accessId, accessSecret, userUid) },
-                enabled = draftCredentials.isConfigured && !isTesting
+                enabled = draftCredentials.isConfigured && !isTesting,
             ) {
                 Text("Save")
             }
@@ -1704,12 +1411,12 @@ private fun TuyaSettingsDialog(
             TextButton(onClick = onDismiss) {
                 Text("Cancel")
             }
-        }
+        },
     )
 }
 
 @Composable
-private fun LightingAutomationsCard(
+internal fun LightingAutomationsCard(
     automations: List<LightingAutomation>,
     runningAutomationId: String?,
     onToggleEnabled: (LightingAutomation, Boolean) -> Unit,
@@ -1726,18 +1433,18 @@ private fun LightingAutomationsCard(
         border = BorderStroke(
             width = if (activeCount > 0) 1.2.dp else 1.dp,
             color = if (activeCount > 0) BulbOnGold.copy(alpha = 0.65f) else MaterialTheme.colorScheme.outlineVariant,
-        )
+        ),
     ) {
         Column(
             modifier = Modifier
                 .fillMaxWidth()
                 .padding(14.dp),
-            verticalArrangement = Arrangement.spacedBy(10.dp)
+            verticalArrangement = Arrangement.spacedBy(10.dp),
         ) {
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.SpaceBetween
+                horizontalArrangement = Arrangement.SpaceBetween,
             ) {
                 Column(modifier = Modifier.weight(1f)) {
                     Text(
@@ -1790,7 +1497,7 @@ private fun LightingAutomationsCard(
                             Column(
                                 modifier = Modifier
                                     .weight(1f)
-                                    .clickable { onEdit(automation) }
+                                    .clickable { onEdit(automation) },
                             ) {
                                 Text(
                                     text = automation.name,
@@ -1862,7 +1569,7 @@ private fun LightingAutomationsCard(
 }
 
 @Composable
-private fun LightingAutomationEditorDialog(
+internal fun LightingAutomationEditorDialog(
     initialAutomation: LightingAutomation,
     isNew: Boolean,
     tuyaBulbs: List<TuyaDevice>,
@@ -1907,7 +1614,6 @@ private fun LightingAutomationEditorDialog(
                     modifier = Modifier.fillMaxWidth(),
                 )
 
-                // Action: Turn On / Turn Off
                 Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
                     Text(
                         text = "Action",
@@ -1918,8 +1624,7 @@ private fun LightingAutomationEditorDialog(
                         modifier = Modifier.fillMaxWidth(),
                         horizontalArrangement = Arrangement.spacedBy(8.dp),
                     ) {
-                        val onSelected = turnOn
-                        if (onSelected) {
+                        if (turnOn) {
                             Button(
                                 onClick = { turnOn = true },
                                 modifier = Modifier.weight(1f),
@@ -1953,7 +1658,6 @@ private fun LightingAutomationEditorDialog(
                     }
                 }
 
-                // Daily Time Picker (Hour + Minute steppers + quick presets)
                 Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
                     Row(
                         modifier = Modifier.fillMaxWidth(),
@@ -1978,7 +1682,6 @@ private fun LightingAutomationEditorDialog(
                         horizontalArrangement = Arrangement.spacedBy(8.dp),
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
-                        // Hour stepper
                         Surface(
                             modifier = Modifier.weight(1f),
                             shape = RoundedCornerShape(12.dp),
@@ -2008,7 +1711,6 @@ private fun LightingAutomationEditorDialog(
                             }
                         }
 
-                        // Minute stepper (5-min increments)
                         Surface(
                             modifier = Modifier.weight(1f),
                             shape = RoundedCornerShape(12.dp),
@@ -2039,7 +1741,6 @@ private fun LightingAutomationEditorDialog(
                         }
                     }
 
-                    // Quick time presets
                     Row(
                         modifier = Modifier.fillMaxWidth(),
                         horizontalArrangement = Arrangement.spacedBy(6.dp),
@@ -2062,7 +1763,6 @@ private fun LightingAutomationEditorDialog(
                     }
                 }
 
-                // Target Scope: All Lights / Living Room / Bedroom / Specific Lights
                 Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
                     Text(
                         text = "Rooms / Lights",
@@ -2166,7 +1866,6 @@ private fun LightingAutomationEditorDialog(
                     }
                 }
 
-                // Enable toggle
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.SpaceBetween,
@@ -2207,7 +1906,7 @@ private fun LightingAutomationEditorDialog(
                             turnOn = turnOn,
                             targetScope = targetScope,
                             selectedDeviceKeys = selectedDeviceKeys,
-                        )
+                        ),
                     )
                 },
                 enabled = canSave,
