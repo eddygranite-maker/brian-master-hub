@@ -3,6 +3,7 @@ package com.example.aibutlerbrian.voice
 import android.content.Context
 import android.util.Log
 import com.example.aibutlerbrian.androidtv.AndroidTvKey
+import com.example.aibutlerbrian.androidtv.RemoteMessage
 import com.example.aibutlerbrian.cinema.CinemaModeManager
 import com.example.aibutlerbrian.cinema.CinemaPhase
 import com.example.aibutlerbrian.cinema.CinemaPrefs
@@ -118,6 +119,7 @@ data class BrianVoiceRouteResult(
 object BrianVoiceCommandRouter {
     const val TAG = "BrianVoice"
     const val DISCOVERY_PLUS_PACKAGE = "com.discovery.dplay"
+    const val DISCOVERY_PLUS_DEEP_LINK = RemoteMessage.AppLinkLaunchRequest.DISCOVERY_PLUS_DEEP_LINK
 
     private val tuyaClient by lazy { TuyaCloudClient() }
     private val leproClient by lazy { LeproCloudClient() }
@@ -195,18 +197,23 @@ object BrianVoiceCommandRouter {
     private val TV_APP_SPECS = listOf(
         TvAppSpec(
             label = "discovery+",
-            launchTarget = DISCOVERY_PLUS_PACKAGE,
+            launchTarget = RemoteMessage.AppLinkLaunchRequest.DISCOVERY_PLUS_DEEP_LINK,
             aliases = listOf("discovery plus", "discovery"),
             allowBarePhrase = true,
         ),
         TvAppSpec(
             label = "Netflix",
-            launchTarget = "https://www.netflix.com",
+            launchTarget = RemoteMessage.AppLinkLaunchRequest.NETFLIX_DEEP_LINK,
             aliases = listOf("netflix"),
         ),
         TvAppSpec(
+            label = "Disney+",
+            launchTarget = RemoteMessage.AppLinkLaunchRequest.DISNEY_PLUS_DEEP_LINK,
+            aliases = listOf("disney plus", "disney"),
+        ),
+        TvAppSpec(
             label = "BBC iPlayer",
-            launchTarget = "https://www.bbc.co.uk/iplayer",
+            launchTarget = RemoteMessage.AppLinkLaunchRequest.BBC_IPLAYER_DEEP_LINK,
             aliases = listOf("bbc iplayer", "iplayer"),
         ),
         TvAppSpec(
@@ -236,7 +243,7 @@ object BrianVoiceCommandRouter {
         ),
         TvAppSpec(
             label = "Plex",
-            launchTarget = "plex://",
+            launchTarget = "https://app.plex.tv",
             aliases = listOf("plex"),
         ),
         TvAppSpec(
@@ -256,7 +263,7 @@ object BrianVoiceCommandRouter {
         ),
         TvAppSpec(
             label = "Prime Video",
-            launchTarget = "https://app.primevideo.com",
+            launchTarget = RemoteMessage.AppLinkLaunchRequest.PRIME_VIDEO_DEEP_LINK,
             aliases = listOf("prime video", "amazon prime video", "amazon prime"),
         ),
         TvAppSpec(
@@ -266,7 +273,7 @@ object BrianVoiceCommandRouter {
         ),
         TvAppSpec(
             label = "YouTube",
-            launchTarget = "https://www.youtube.com",
+            launchTarget = RemoteMessage.AppLinkLaunchRequest.YOUTUBE_DEEP_LINK,
             aliases = listOf("youtube"),
         ),
         TvAppSpec(

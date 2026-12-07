@@ -1,6 +1,7 @@
 package com.example.aibutlerbrian.voice
 
 import com.example.aibutlerbrian.androidtv.AndroidTvKey
+import com.example.aibutlerbrian.androidtv.RemoteMessage
 import com.example.aibutlerbrian.tuya.LightingRoom
 import com.example.aibutlerbrian.tuya.TuyaIrKey
 import com.example.aibutlerbrian.tuya.TuyaIrRemoteInfo
@@ -133,16 +134,69 @@ class BrianVoiceCommandRouterTest {
     }
 
     @Test
-    fun matchesDiscoveryPlusAppLaunch() {
-        val expected = BrianVoiceCommand.TvAppLaunch(
+    fun matchesDiscoveryPlusAndUkTvAppDeepLinks() {
+        val discoveryExpected = BrianVoiceCommand.TvAppLaunch(
             appLabel = "discovery+",
-            launchTarget = BrianVoiceCommandRouter.DISCOVERY_PLUS_PACKAGE,
+            launchTarget = "https://www.discoveryplus.com/",
         )
-        assertEquals("com.discovery.dplay", expected.launchTarget)
-        assertEquals(expected, BrianVoiceCommandRouter.matchCommand("open Discovery Plus"))
-        assertEquals(expected, BrianVoiceCommandRouter.matchCommand("open discovery+"))
-        assertEquals(expected, BrianVoiceCommandRouter.matchCommand("discovery+"))
-        assertEquals(expected, BrianVoiceCommandRouter.matchCommand("Hey Brian, launch discovery plus on the TV"))
+        assertEquals(discoveryExpected, BrianVoiceCommandRouter.matchCommand("open Discovery Plus"))
+        assertEquals(discoveryExpected, BrianVoiceCommandRouter.matchCommand("open discovery+"))
+        assertEquals(discoveryExpected, BrianVoiceCommandRouter.matchCommand("discovery+"))
+        assertEquals(discoveryExpected, BrianVoiceCommandRouter.matchCommand("Hey Brian, launch discovery plus on the TV"))
+
+        assertEquals(
+            BrianVoiceCommand.TvAppLaunch("Netflix", "https://www.netflix.com/title"),
+            BrianVoiceCommandRouter.matchCommand("open netflix")
+        )
+        assertEquals(
+            BrianVoiceCommand.TvAppLaunch("YouTube", "https://www.youtube.com"),
+            BrianVoiceCommandRouter.matchCommand("open youtube")
+        )
+        assertEquals(
+            BrianVoiceCommand.TvAppLaunch("Prime Video", "https://app.primevideo.com"),
+            BrianVoiceCommandRouter.matchCommand("open prime video")
+        )
+        assertEquals(
+            BrianVoiceCommand.TvAppLaunch("Disney+", "https://www.disneyplus.com"),
+            BrianVoiceCommandRouter.matchCommand("open disney+")
+        )
+        assertEquals(
+            BrianVoiceCommand.TvAppLaunch("BBC iPlayer", "https://www.bbc.co.uk/iplayer"),
+            BrianVoiceCommandRouter.matchCommand("open bbc iplayer")
+        )
+    }
+
+    @Test
+    fun encodesAppLinkLaunchRequestWithField90AndInnerField1() {
+        assertEquals(
+            "https://www.discoveryplus.com/",
+            RemoteMessage.AppLinkLaunchRequest.resolveDeepLink("com.discovery.dplay")
+        )
+        assertEquals(
+            "https://www.discoveryplus.com/",
+            RemoteMessage.AppLinkLaunchRequest.resolveDeepLink("market://launch?id=com.discovery.dplay")
+        )
+        assertEquals(
+            "https://www.netflix.com/title",
+            RemoteMessage.AppLinkLaunchRequest.resolveDeepLink("com.netflix.ninja")
+        )
+        assertEquals(
+            "https://www.disneyplus.com",
+            RemoteMessage.AppLinkLaunchRequest.resolveDeepLink("com.disney.disneyplus")
+        )
+
+        val encoded = RemoteMessage.AppLinkLaunchRequest("com.discovery.dplay").encode()
+        // Outer RemoteMessage field 90 wire type 2 => (90 << 3) | 2 = 722 = 0xD2 0x05
+        assertEquals(0xD2.toByte(), encoded[0])
+        assertEquals(0x05.toByte(), encoded[1])
+        // Inner RemoteAppLinkLaunchRequest field 1 wire type 2 => (1 << 3) | 2 = 0x0A
+        assertEquals(0x0A.toByte(), encoded[3])
+
+        val decoded = RemoteMessage.decode(encoded)
+        assertEquals(
+            RemoteMessage.AppLinkLaunchRequest("https://www.discoveryplus.com/"),
+            decoded
+        )
     }
 
     @Test

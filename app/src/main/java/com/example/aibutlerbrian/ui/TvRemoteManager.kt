@@ -5,6 +5,7 @@ import com.example.aibutlerbrian.androidtv.AndroidTvDevice
 import com.example.aibutlerbrian.androidtv.AndroidTvKey
 import com.example.aibutlerbrian.androidtv.AndroidTvRemote
 import com.example.aibutlerbrian.androidtv.AndroidTvState
+import com.example.aibutlerbrian.androidtv.RemoteMessage
 import com.example.aibutlerbrian.androidtv.TvChannelKeyMode
 import com.example.aibutlerbrian.androidtv.TvPowerKeyMode
 import com.example.aibutlerbrian.tuya.TuyaCloudClient
@@ -174,11 +175,12 @@ internal object TvRemoteManager {
     }
 
     /**
-     * Launches a TV app URI on the TCL / Android TV over the active Wi-Fi
-     * session. If not yet connected, auto-connects to the saved host
-     * (default 192.168.0.234) first. When [ensureAwake] is true, sends an
-     * idempotent KEYCODE_WAKEUP first so a standby TV wakes cleanly before
-     * receiving RemoteAppLinkLaunchRequest.
+     * Launches a TV app `https://` deep-link URL on the TCL / Android TV over the
+     * active Wi-Fi session (mapping known package names or `market://launch?id=`
+     * URIs to `https://` deep links so the TV never closes the TLS socket).
+     * If not yet connected, auto-connects to the saved host (default 192.168.0.234)
+     * first. When [ensureAwake] is true, sends an idempotent KEYCODE_WAKEUP first
+     * so a standby TV wakes cleanly before receiving RemoteAppLinkLaunchRequest.
      */
     suspend fun launchOnTv(
         context: Context,
@@ -186,13 +188,24 @@ internal object TvRemoteManager {
         appLabel: String,
         ensureAwake: Boolean = false
     ): Result<String> {
+        val resolvedUri = RemoteMessage.AppLinkLaunchRequest.resolveDeepLink(uri)
+        if (resolvedUri.isBlank() ||
+            resolvedUri.startsWith("market://", ignoreCase = true) ||
+            !resolvedUri.contains("://")
+        ) {
+            return Result.failure(
+                IllegalArgumentException(
+                    "Unsupported TV app launch URI for $appLabel: '$uri' (an https:// deep-link URL is required)."
+                )
+            )
+        }
         val remote = ensureConnected(context).getOrElse { return Result.failure(it) }
         if (ensureAwake) {
             runCatching { remote.sendKey(AndroidTvKey.Wakeup) }
             delay(350L)
         }
-        remote.launchApp(uri)
-        return Result.success("Launched $appLabel on ${remote.device.name} (${remote.device.host}).")
+        remote.launchApp(resolvedUri)
+        return Result.success("Launched $appLabel ($resolvedUri) on ${remote.device.name} (${remote.device.host}).")
     }
 
     suspend fun sendKeyOnTv(

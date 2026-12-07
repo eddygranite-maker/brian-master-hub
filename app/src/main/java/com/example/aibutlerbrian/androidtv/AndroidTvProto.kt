@@ -734,12 +734,84 @@ sealed class RemoteMessage {
         }
     }
 
+    // Outer RemoteMessage field 90 (wire type 2, length-delimited) wrapping
+    // RemoteAppLinkLaunchRequest inner field 1 (app_link UTF-8 string, wire type 2).
     data class AppLinkLaunchRequest(val appLink: String) : RemoteMessage() {
         override fun encode(): ByteArray {
+            val resolved = resolveDeepLink(appLink)
             val inner = ByteArrayOutputStream().apply {
-                if (appLink.isNotEmpty()) writeStringField(1, appLink)
+                if (resolved.isNotEmpty()) writeStringField(1, resolved)
             }.toByteArray()
             return wrap(FIELD_APP_LINK_LAUNCH, inner)
+        }
+
+        companion object {
+            const val DISCOVERY_PLUS_DEEP_LINK = "https://www.discoveryplus.com/"
+            const val NETFLIX_DEEP_LINK = "https://www.netflix.com/title"
+            const val YOUTUBE_DEEP_LINK = "https://www.youtube.com"
+            const val PRIME_VIDEO_DEEP_LINK = "https://app.primevideo.com"
+            const val DISNEY_PLUS_DEEP_LINK = "https://www.disneyplus.com"
+            const val BBC_IPLAYER_DEEP_LINK = "https://www.bbc.co.uk/iplayer"
+
+            private val PACKAGE_TO_DEEP_LINK: Map<String, String> = mapOf(
+                "com.discovery.dplay" to DISCOVERY_PLUS_DEEP_LINK,
+                "com.discovery.discoveryplus.mobile" to DISCOVERY_PLUS_DEEP_LINK,
+                "com.wbd.stream" to DISCOVERY_PLUS_DEEP_LINK,
+                "com.netflix.ninja" to NETFLIX_DEEP_LINK,
+                "com.netflix.mediaclient" to NETFLIX_DEEP_LINK,
+                "com.google.android.youtube.tv" to YOUTUBE_DEEP_LINK,
+                "com.google.android.youtube" to YOUTUBE_DEEP_LINK,
+                "com.google.android.youtube.tvmusic" to "https://music.youtube.com",
+                "com.google.android.apps.youtube.music" to "https://music.youtube.com",
+                "com.amazon.amazonvideo.livingroom" to PRIME_VIDEO_DEEP_LINK,
+                "com.amazon.avod.thirdpartyclient" to PRIME_VIDEO_DEEP_LINK,
+                "com.disney.disneyplus" to DISNEY_PLUS_DEEP_LINK,
+                "com.nvidia.bbciplayer" to BBC_IPLAYER_DEEP_LINK,
+                "bbc.iplayer.android" to BBC_IPLAYER_DEEP_LINK,
+                "uk.co.bbc.iplayer" to BBC_IPLAYER_DEEP_LINK,
+                "air.itvmobileplayer" to "https://www.itv.com",
+                "com.itv.itvplayer" to "https://www.itv.com",
+                "com.channel4.ondemand" to "https://www.channel4.com",
+                "com.mobileiq.demand5" to "https://www.channel5.com",
+                "com.channel5.my5" to "https://www.channel5.com",
+                "tv.pluto.android" to "https://pluto.tv",
+                "com.cbs.ca" to "https://www.paramountplus.com",
+                "com.cbs.app" to "https://www.paramountplus.com",
+                "com.paramount.plus" to "https://www.paramountplus.com",
+                "com.tubitv" to "https://tubitv.com",
+            )
+
+            /**
+             * Maps raw Android package names or `market://launch?id=<pkg>` URIs to
+             * `https://` deep-link URLs accepted by Android TV / TCL Remote v2 without
+             * tearing down the TLS socket.
+             */
+            fun resolveDeepLink(rawTarget: String): String {
+                val trimmed = rawTarget.trim()
+                if (trimmed.isEmpty()) return ""
+
+                val lower = trimmed.lowercase()
+                if (lower.startsWith("market://")) {
+                    val pkg = trimmed.substringAfter("id=", missingDelimiterValue = "")
+                        .substringBefore("&")
+                        .trim()
+                        .lowercase()
+                    return PACKAGE_TO_DEEP_LINK[pkg] ?: ""
+                }
+
+                if (lower == "https://www.netflix.com" || lower == "https://www.netflix.com/") {
+                    return NETFLIX_DEEP_LINK
+                }
+                if (lower == "https://www.discoveryplus.com") {
+                    return DISCOVERY_PLUS_DEEP_LINK
+                }
+
+                PACKAGE_TO_DEEP_LINK[lower]?.let { return it }
+                return trimmed
+            }
+
+            fun forTarget(rawTarget: String): AppLinkLaunchRequest =
+                AppLinkLaunchRequest(resolveDeepLink(rawTarget))
         }
     }
 
