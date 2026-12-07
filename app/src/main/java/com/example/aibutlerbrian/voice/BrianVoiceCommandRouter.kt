@@ -16,6 +16,7 @@ import com.example.aibutlerbrian.tuya.TuyaPrefs
 import com.example.aibutlerbrian.ui.TvRemoteManager
 import java.util.Locale
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Deferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
@@ -929,8 +930,8 @@ object BrianVoiceCommandRouter {
         val actionWord = if (command.turnOn) "on" else "off"
         return withContext(Dispatchers.IO) {
             supervisorScope {
-                val tuyaDeferred = if (tuyaCreds.isConfigured) {
-                    async {
+                val tuyaDeferred: Deferred<CloudDispatchOutcome>? = if (tuyaCreds.isConfigured) {
+                    async<CloudDispatchOutcome> {
                         try {
                             val devices = tuyaClient.getUserDevices(
                                 credentials = tuyaCreds,
@@ -968,8 +969,8 @@ object BrianVoiceCommandRouter {
                     null
                 }
 
-                val leproDeferred = if (leproCreds.isConfigured) {
-                    async {
+                val leproDeferred: Deferred<CloudDispatchOutcome>? = if (leproCreds.isConfigured) {
+                    async<CloudDispatchOutcome> {
                         try {
                             val devices = leproClient.getDevices(
                                 context = appContext,
@@ -1048,8 +1049,8 @@ object BrianVoiceCommandRouter {
         val actionWord = if (command.turnOn) "on" else "off"
         return withContext(Dispatchers.IO) {
             supervisorScope {
-                val tuyaListDeferred = if (tuyaCreds.isConfigured) {
-                    async {
+                val tuyaListDeferred: Deferred<Result<List<TuyaDevice>>>? = if (tuyaCreds.isConfigured) {
+                    async<Result<List<TuyaDevice>>> {
                         try {
                             Result.success(
                                 tuyaClient.getUserDevices(
@@ -1062,15 +1063,15 @@ object BrianVoiceCommandRouter {
                             throw e
                         } catch (e: Exception) {
                             Log.d(TAG, "NamedLight Tuya discovery error: ${e.message}")
-                            Result.failure(e)
+                            Result.failure<List<TuyaDevice>>(e)
                         }
                     }
                 } else {
                     null
                 }
 
-                val leproListDeferred = if (leproCreds.isConfigured) {
-                    async {
+                val leproListDeferred: Deferred<Result<List<LeproDevice>>>? = if (leproCreds.isConfigured) {
+                    async<Result<List<LeproDevice>>> {
                         try {
                             Result.success(
                                 leproClient.getDevices(
@@ -1083,7 +1084,7 @@ object BrianVoiceCommandRouter {
                             throw e
                         } catch (e: Exception) {
                             Log.d(TAG, "NamedLight Lepro discovery error: ${e.message}")
-                            Result.failure(e)
+                            Result.failure<List<LeproDevice>>(e)
                         }
                     }
                 } else {
@@ -1163,8 +1164,8 @@ object BrianVoiceCommandRouter {
                     )
                 }
 
-                val tuyaExec = matchedTuya.map { device ->
-                    async {
+                val tuyaExec: List<Deferred<Pair<String, String?>>> = matchedTuya.map { device ->
+                    async<Pair<String, String?>> {
                         try {
                             tuyaClient.toggleDevicePower(tuyaCreds, device, command.turnOn)
                             device.name to null
@@ -1177,8 +1178,8 @@ object BrianVoiceCommandRouter {
                     }
                 }
 
-                val leproExec = if (matchedLepro.isNotEmpty()) {
-                    async {
+                val leproExec: Deferred<List<Pair<String, String?>>>? = if (matchedLepro.isNotEmpty()) {
+                    async<List<Pair<String, String?>>> {
                         try {
                             leproClient.setDevicesPower(
                                 context = appContext,
