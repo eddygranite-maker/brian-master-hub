@@ -232,7 +232,7 @@ internal fun EntertainmentScreen(
             OptionCard(
                 badge = "▶",
                 title = "Streaming",
-                subtitle = "Launch Netflix, YouTube, Disney+ & more on TV",
+                subtitle = "19-app launcher for TCL TV & phone",
                 onClick = onOpenStreaming
             )
         }
@@ -262,23 +262,6 @@ internal fun EntertainmentScreen(
         }
     }
 }
-
-private data class TvStreamingApp(
-    val badge: String,
-    val label: String,
-    val uri: String,
-    val accent: Color
-)
-
-private val tvStreamingApps = listOf(
-    TvStreamingApp("N", "Netflix", "https://www.netflix.com/", Color(0xFF8E1B1B)),
-    TvStreamingApp("▶", "YouTube", "https://www.youtube.com", Color(0xFFA31D1D)),
-    TvStreamingApp("P+", "Paramount+", "https://www.paramountplus.com/", Color(0xFF19457A)),
-    TvStreamingApp("P", "Prime Video", "https://www.primevideo.com/", Color(0xFF1A5E7A)),
-    TvStreamingApp("D+", "Disney+", "https://www.disneyplus.com/", Color(0xFF1B3A70)),
-    TvStreamingApp("ITV", "ITVX", "https://www.itv.com/", Color(0xFF2E5C3B)),
-    TvStreamingApp("BBC", "BBC iPlayer", "https://www.bbc.co.uk/iplayer", Color(0xFF8C2152))
-)
 
 @Composable
 private fun TvConnectionStatusBanner(
@@ -337,53 +320,6 @@ private fun TvConnectionStatusBanner(
                 text = statusText,
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant
-            )
-        }
-    }
-}
-
-@Composable
-internal fun StreamingTvScreen(
-    onOpenTvRemote: () -> Unit,
-    onBack: () -> Unit,
-    modifier: Modifier = Modifier
-) {
-    val context = LocalContext.current
-    val scope = rememberCoroutineScope()
-    var statusText by remember {
-        mutableStateOf("Tap any app below to launch it directly on your TCL TV.")
-    }
-
-    SubScreenScaffold(
-        title = "Streaming",
-        subtitle = "Launch apps directly on your TCL TV",
-        onBack = onBack,
-        modifier = modifier
-    ) {
-        item {
-            TvConnectionStatusBanner(
-                onOpenTvRemote = onOpenTvRemote,
-                statusText = statusText
-            )
-        }
-
-        items(tvStreamingApps.size) { index ->
-            val app = tvStreamingApps[index]
-            OptionCard(
-                badge = app.badge,
-                title = app.label,
-                subtitle = "Launch ${app.label} on TV",
-                accentColor = app.accent,
-                onClick = {
-                    scope.launch {
-                        statusText = "Launching ${app.label} on TV…"
-                        val result = TvRemoteManager.launchOnTv(context, app.uri, app.label)
-                        statusText = result.getOrElse { it.message ?: "Could not launch ${app.label}." }
-                        result.onFailure {
-                            Toast.makeText(context, statusText, Toast.LENGTH_LONG).show()
-                        }
-                    }
-                }
             )
         }
     }

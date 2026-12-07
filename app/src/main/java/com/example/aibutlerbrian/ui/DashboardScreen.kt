@@ -215,7 +215,7 @@ fun DashboardScreen(modifier: Modifier = Modifier) {
             onBack = { currentRoute = "entertainment" }
         )
 
-        "entertainment/streaming" -> StreamingTvScreen(
+        "entertainment/streaming" -> StreamingScreen(
             modifier = modifier,
             onOpenTvRemote = { currentRoute = "entertainment/tv" },
             onBack = { currentRoute = "entertainment" }

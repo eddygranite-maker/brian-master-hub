@@ -9,6 +9,7 @@ import com.example.aibutlerbrian.tv.TvRoom
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withTimeoutOrNull
@@ -137,14 +138,21 @@ internal object TvRemoteManager {
     /**
      * Launches a TV app URI on the TCL / Android TV over the active Wi-Fi
      * session. If not yet connected, auto-connects to the saved host
-     * (default 192.168.0.234) first.
+     * (default 192.168.0.234) first. When [ensureAwake] is true, sends an
+     * idempotent KEYCODE_WAKEUP first so a standby TV wakes cleanly before
+     * receiving RemoteAppLinkLaunchRequest.
      */
     suspend fun launchOnTv(
         context: Context,
         uri: String,
-        appLabel: String
+        appLabel: String,
+        ensureAwake: Boolean = false
     ): Result<String> {
         val remote = ensureConnected(context).getOrElse { return Result.failure(it) }
+        if (ensureAwake) {
+            runCatching { remote.sendKey(AndroidTvKey.Wakeup) }
+            delay(350L)
+        }
         remote.launchApp(uri)
         return Result.success("Launched $appLabel on ${remote.device.name} (${remote.device.host}).")
     }
