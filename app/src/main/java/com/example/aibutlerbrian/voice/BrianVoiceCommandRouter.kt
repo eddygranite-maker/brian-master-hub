@@ -8,12 +8,17 @@ import com.example.aibutlerbrian.cinema.CinemaModeManager
 import com.example.aibutlerbrian.cinema.CinemaPhase
 import com.example.aibutlerbrian.cinema.CinemaPrefs
 import com.example.aibutlerbrian.lepro.LeproCloudClient
+import com.example.aibutlerbrian.lepro.LeproCredentials
 import com.example.aibutlerbrian.lepro.LeproDevice
 import com.example.aibutlerbrian.lepro.LeproPrefs
+import com.example.aibutlerbrian.lighting.LightingAutomation
+import com.example.aibutlerbrian.lighting.LightingAutomationManager
 import com.example.aibutlerbrian.tuya.LightingRoom
 import com.example.aibutlerbrian.tuya.TuyaCloudClient
+import com.example.aibutlerbrian.tuya.TuyaCredentials
 import com.example.aibutlerbrian.tuya.TuyaDevice
 import com.example.aibutlerbrian.tuya.TuyaPrefs
+import com.example.aibutlerbrian.tuya.TuyaScene
 import com.example.aibutlerbrian.ui.TvRemoteManager
 import java.util.Locale
 import kotlinx.coroutines.CancellationException
@@ -21,10 +26,18 @@ import kotlinx.coroutines.Deferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.supervisorScope
 import kotlinx.coroutines.withContext
 
+enum class BrianVoiceScene(val displayName: String) {
+    GOODNIGHT("Goodnight"),
+    EVENING("Evening"),
+    FILMS("Films"),
+}
+
 enum class BrianVoiceIntent {
+    SCENE,
     CINEMA_ON,
     CINEMA_OFF,
     INTERMISSION,
@@ -46,6 +59,7 @@ enum class BrianVoiceIntent {
 }
 
 sealed class BrianVoiceCommand(val intent: BrianVoiceIntent) {
+    data class Scene(val scene: BrianVoiceScene) : BrianVoiceCommand(BrianVoiceIntent.SCENE)
     data object CinemaOn : BrianVoiceCommand(BrianVoiceIntent.CINEMA_ON)
     data object CinemaOff : BrianVoiceCommand(BrianVoiceIntent.CINEMA_OFF)
     data object Intermission : BrianVoiceCommand(BrianVoiceIntent.INTERMISSION)
@@ -86,6 +100,7 @@ sealed class BrianVoiceCommand(val intent: BrianVoiceIntent) {
     )
 
     internal fun describe(): String = when (this) {
+        is Scene -> "Scene(${scene.displayName})"
         CinemaOn -> "CinemaOn"
         CinemaOff -> "CinemaOff"
         Intermission -> "Intermission"
@@ -316,15 +331,45 @@ object BrianVoiceCommandRouter {
         val text = stripPoliteWrappers(normalized)
         if (text.isBlank()) return null
 
-        // 1. Cinema Mode & Intermission & Pause
+        // 1. Multi-device Scenes (Goodnight, Evening, Films, Cinema Mode, Intermission) & Pause
         when {
             text.contains("cinema off") ||
                 text.contains("cinema mode off") ||
+                text.contains("movie mode off") ||
+                text.contains("film mode off") ||
                 text.contains("turn off cinema") ||
                 text.contains("turn cinema off") ||
                 text.contains("turn cinema mode off") ||
                 text.contains("exit cinema") ||
+                text.contains("exit movie mode") ||
+                text.contains("exit film mode") ||
                 text.contains("stop cinema") -> return BrianVoiceCommand.CinemaOff
+
+            text.contains("goodnight") ||
+                text.contains("good night") ||
+                text.contains("bedtime") ||
+                text.contains("bed time") ||
+                text == "night night" ||
+                text == "time for bed" -> return BrianVoiceCommand.Scene(BrianVoiceScene.GOODNIGHT)
+
+            text == "evening" ||
+                text == "evening mode" ||
+                text == "evening scene" ||
+                text == "evening time" ||
+                text == "start evening" ||
+                text == "start evening mode" ||
+                text == "activate evening mode" ||
+                text == "turn on evening mode" -> return BrianVoiceCommand.Scene(BrianVoiceScene.EVENING)
+
+            text == "films" ||
+                text == "film" ||
+                text.contains("film mode") ||
+                text.contains("films mode") ||
+                text.contains("film scene") ||
+                text.contains("films scene") ||
+                text.contains("movie mode") ||
+                text.contains("movies mode") ||
+                text.contains("movie scene") -> return BrianVoiceCommand.Scene(BrianVoiceScene.FILMS)
 
             text.contains("cinema mode") ||
                 text.contains("cinema on") ||
@@ -699,6 +744,10 @@ object BrianVoiceCommandRouter {
 
         val routeResult = try {
             when (command) {
+                is BrianVoiceCommand.Scene -> {
+                    executeScene(appContext, command, transcript)
+                }
+
                 BrianVoiceCommand.CinemaOn -> {
                     val result = CinemaModeManager.activateCinema(appContext)
                     BrianVoiceRouteResult(
@@ -918,6 +967,645 @@ object BrianVoiceCommandRouter {
         return routeResult
     }
 
+    private data class SceneInventory(
+        val tuyaCreds: TuyaCredentials,
+        val leproCreds: LeproCredentials,
+        val tuyaDevices: List<TuyaDevice>,
+        val tuyaLights: List<TuyaDevice>,
+        val leproDevices: List<LeproDevice>,
+        val tuyaScenes: List<TuyaScene>,
+        val localAutomations: List<LightingAutomation>,
+        val discoveryErrors: List<String>,
+    )
+
+    private data class MatchedSceneDevices(
+        val tuya: List<TuyaDevice>,
+        val lepro: List<LeproDevice>,
+    ) {
+        val isEmpty: Boolean get() = tuya.isEmpty() && lepro.isEmpty()
+    }
+
+    private suspend fun loadSceneInventory(
+        appContext: Context,
+        includeTuyaScenes: Boolean,
+    ): SceneInventory {
+        val tuyaCreds = TuyaPrefs.loadCredentials(appContext)
+        val leproCreds = LeproPrefs.loadCredentials(appContext)
+        val localAutomations = LightingAutomationManager.loadAutomations(appContext)
+
+        return withContext(Dispatchers.IO) {
+            supervisorScope {
+                val tuyaDevicesDeferred: Deferred<Result<List<TuyaDevice>>>? = if (tuyaCreds.isConfigured) {
+                    async<Result<List<TuyaDevice>>> {
+                        try {
+                            val all = tuyaClient.getUserDevices(
+                                credentials = tuyaCreds,
+                                refreshStatuses = false,
+                                fetchFunctions = true,
+                            )
+                            Result.success(all)
+                        } catch (e: CancellationException) {
+                            throw e
+                        } catch (e: Exception) {
+                            Log.d(TAG, "Scene Tuya device discovery error: ${e.message}")
+                            Result.failure<List<TuyaDevice>>(e)
+                        }
+                    }
+                } else {
+                    null
+                }
+
+                val tuyaScenesDeferred: Deferred<Result<List<TuyaScene>>>? =
+                    if (includeTuyaScenes && tuyaCreds.isConfigured) {
+                        async<Result<List<TuyaScene>>> {
+                            try {
+                                Result.success(tuyaClient.getUserScenes(tuyaCreds))
+                            } catch (e: CancellationException) {
+                                throw e
+                            } catch (e: Exception) {
+                                Log.d(TAG, "Scene Tuya automation/scene discovery error: ${e.message}")
+                                Result.failure<List<TuyaScene>>(e)
+                            }
+                        }
+                    } else {
+                        null
+                    }
+
+                val leproDevicesDeferred: Deferred<Result<List<LeproDevice>>>? = if (leproCreds.isConfigured) {
+                    async<Result<List<LeproDevice>>> {
+                        try {
+                            Result.success(
+                                leproClient.getDevices(
+                                    context = appContext,
+                                    credentials = leproCreds,
+                                    queryLiveStates = false,
+                                )
+                            )
+                        } catch (e: CancellationException) {
+                            throw e
+                        } catch (e: Exception) {
+                            Log.d(TAG, "Scene Lepro device discovery error: ${e.message}")
+                            Result.failure<List<LeproDevice>>(e)
+                        }
+                    }
+                } else {
+                    null
+                }
+
+                val tuyaRes = tuyaDevicesDeferred?.await()
+                val tuyaScenesRes = tuyaScenesDeferred?.await()
+                val leproRes = leproDevicesDeferred?.await()
+
+                val rawTuya = tuyaRes?.getOrNull().orEmpty()
+                val controllableTuya = rawTuya.filter {
+                    !it.isRawHub && !it.category.equals("infrared_tv", ignoreCase = true) && it.canTogglePower
+                }
+                val tuyaLights = controllableTuya.filter { it.isControllableLight }
+                val leproDevices = leproRes?.getOrNull().orEmpty()
+                val tuyaScenes = tuyaScenesRes?.getOrNull().orEmpty()
+
+                val errors = buildList {
+                    tuyaRes?.exceptionOrNull()?.message?.let { add("Tuya: $it") }
+                    leproRes?.exceptionOrNull()?.message?.let { add("Lepro: $it") }
+                }
+
+                Log.d(
+                    TAG,
+                    "Scene inventory loaded: tuyaDevices=${controllableTuya.map { it.name }}, " +
+                        "leproDevices=${leproDevices.map { it.name }}, " +
+                        "tuyaScenes=${tuyaScenes.map { it.name }}, " +
+                        "localAutomations=${localAutomations.map { it.name }}"
+                )
+
+                SceneInventory(
+                    tuyaCreds = tuyaCreds,
+                    leproCreds = leproCreds,
+                    tuyaDevices = controllableTuya,
+                    tuyaLights = tuyaLights,
+                    leproDevices = leproDevices,
+                    tuyaScenes = tuyaScenes,
+                    localAutomations = localAutomations,
+                    discoveryErrors = errors,
+                )
+            }
+        }
+    }
+
+    private fun matchSceneDevicesByNames(
+        inventory: SceneInventory,
+        targetNames: List<String>,
+        sceneLabel: String,
+    ): MatchedSceneDevices {
+        val tuyaById = linkedMapOf<String, TuyaDevice>()
+        val leproById = linkedMapOf<String, LeproDevice>()
+
+        for (target in targetNames) {
+            val exactTuya = inventory.tuyaDevices.filter { it.name.equals(target, ignoreCase = true) }
+            val exactLepro = inventory.leproDevices.filter { it.name.equals(target, ignoreCase = true) }
+
+            val matchedTuya: List<TuyaDevice>
+            val matchedLepro: List<LeproDevice>
+
+            if (exactTuya.isNotEmpty() || exactLepro.isNotEmpty()) {
+                matchedTuya = exactTuya
+                matchedLepro = exactLepro
+            } else {
+                val scoredTuya = inventory.tuyaDevices
+                    .map { it to matchLightDeviceScore(target, it.name) }
+                    .filter { it.second >= 65 }
+                val scoredLepro = inventory.leproDevices
+                    .map { it to matchLightDeviceScore(target, it.name) }
+                    .filter { it.second >= 65 }
+
+                val maxScore = maxOf(
+                    scoredTuya.maxOfOrNull { it.second } ?: 0,
+                    scoredLepro.maxOfOrNull { it.second } ?: 0,
+                )
+                val threshold = if (maxScore >= 95) 95 else 65
+                matchedTuya = scoredTuya.filter { it.second >= threshold }.map { it.first }
+                matchedLepro = scoredLepro.filter { it.second >= threshold }.map { it.first }
+            }
+
+            Log.d(
+                TAG,
+                "Scene[$sceneLabel] target '$target' matched Tuya=${matchedTuya.map { it.name }}, Lepro=${matchedLepro.map { it.name }}"
+            )
+            matchedTuya.forEach { tuyaById[it.id] = it }
+            matchedLepro.forEach { leproById[it.id] = it }
+        }
+
+        return MatchedSceneDevices(
+            tuya = tuyaById.values.toList(),
+            lepro = leproById.values.toList(),
+        )
+    }
+
+    private suspend fun dispatchScenePower(
+        appContext: Context,
+        inventory: SceneInventory,
+        tuyaTargets: List<TuyaDevice>,
+        leproTargets: List<LeproDevice>,
+        turnOn: Boolean,
+        logPrefix: String,
+    ): List<Pair<String, String?>> = withContext(Dispatchers.IO) {
+        val actionWord = if (turnOn) "ON" else "OFF"
+        supervisorScope {
+            val tuyaJobs: List<Deferred<Pair<String, String?>>> = tuyaTargets.map { device ->
+                async<Pair<String, String?>> {
+                    try {
+                        tuyaClient.toggleDevicePower(inventory.tuyaCreds, device, turnOn)
+                        Log.d(TAG, "$logPrefix Tuya '${device.name}' -> $actionWord OK")
+                        device.name to null
+                    } catch (e: CancellationException) {
+                        throw e
+                    } catch (e: Exception) {
+                        val err = e.message ?: "Tuya error"
+                        Log.d(TAG, "$logPrefix Tuya '${device.name}' -> $actionWord FAILED: $err")
+                        device.name to err
+                    }
+                }
+            }
+
+            val leproJob: Deferred<List<Pair<String, String?>>>? =
+                if (leproTargets.isNotEmpty() && inventory.leproCreds.isConfigured) {
+                    async<List<Pair<String, String?>>> {
+                        try {
+                            leproClient.setDevicesPower(
+                                context = appContext,
+                                credentials = inventory.leproCreds,
+                                deviceIds = leproTargets.map { it.id },
+                                isOn = turnOn,
+                            )
+                            leproTargets.map { dev ->
+                                Log.d(TAG, "$logPrefix Lepro '${dev.name}' -> $actionWord OK")
+                                dev.name to null
+                            }
+                        } catch (e: CancellationException) {
+                            throw e
+                        } catch (e: Exception) {
+                            val err = e.message ?: "Lepro error"
+                            Log.d(TAG, "$logPrefix Lepro ${leproTargets.map { it.name }} -> $actionWord FAILED: $err")
+                            leproTargets.map { it.name to err }
+                        }
+                    }
+                } else {
+                    null
+                }
+
+            tuyaJobs.awaitAll() + (leproJob?.await().orEmpty())
+        }
+    }
+
+    private suspend fun dispatchSceneColor(
+        appContext: Context,
+        inventory: SceneInventory,
+        tuyaTargets: List<TuyaDevice>,
+        leproTargets: List<LeproDevice>,
+        hue: Int,
+        brightnessPercent: Int,
+        colorName: String,
+        turnOn: Boolean,
+        logPrefix: String,
+    ): List<Pair<String, String?>> = withContext(Dispatchers.IO) {
+        supervisorScope {
+            val tuyaJobs: List<Deferred<Pair<String, String?>>> = tuyaTargets.map { device ->
+                async<Pair<String, String?>> {
+                    try {
+                        tuyaClient.setDeviceColor(
+                            credentials = inventory.tuyaCreds,
+                            device = device,
+                            hue = hue,
+                            saturation = 1000,
+                            brightnessPercent = brightnessPercent,
+                            colorName = colorName,
+                            turnOn = turnOn,
+                        )
+                        Log.d(
+                            TAG,
+                            "$logPrefix Tuya '${device.name}' -> ON=$turnOn color=$colorName brightness=$brightnessPercent% OK"
+                        )
+                        device.name to null
+                    } catch (e: CancellationException) {
+                        throw e
+                    } catch (e: Exception) {
+                        val err = e.message ?: "Tuya color error"
+                        Log.d(TAG, "$logPrefix Tuya '${device.name}' -> color=$colorName FAILED: $err")
+                        device.name to err
+                    }
+                }
+            }
+
+            val leproJob: Deferred<List<Pair<String, String?>>>? =
+                if (leproTargets.isNotEmpty() && inventory.leproCreds.isConfigured) {
+                    async<List<Pair<String, String?>>> {
+                        try {
+                            leproClient.setDevicesColor(
+                                context = appContext,
+                                credentials = inventory.leproCreds,
+                                deviceIds = leproTargets.map { it.id },
+                                hue = hue,
+                                saturation = 1000,
+                                brightnessPercent = brightnessPercent,
+                                turnOn = turnOn,
+                            )
+                            leproTargets.map { dev ->
+                                Log.d(
+                                    TAG,
+                                    "$logPrefix Lepro '${dev.name}' -> ON=$turnOn color=$colorName brightness=$brightnessPercent% OK"
+                                )
+                                dev.name to null
+                            }
+                        } catch (e: CancellationException) {
+                            throw e
+                        } catch (e: Exception) {
+                            val err = e.message ?: "Lepro color error"
+                            Log.d(TAG, "$logPrefix Lepro ${leproTargets.map { it.name }} -> color=$colorName FAILED: $err")
+                            leproTargets.map { it.name to err }
+                        }
+                    }
+                } else {
+                    null
+                }
+
+            tuyaJobs.awaitAll() + (leproJob?.await().orEmpty())
+        }
+    }
+
+    private suspend fun executeScene(
+        appContext: Context,
+        command: BrianVoiceCommand.Scene,
+        transcript: String,
+    ): BrianVoiceRouteResult {
+        Log.d(TAG, "Scene matched: ${command.scene.displayName} (transcript='$transcript')")
+        val tuyaCreds = TuyaPrefs.loadCredentials(appContext)
+        val leproCreds = LeproPrefs.loadCredentials(appContext)
+        if (!tuyaCreds.isConfigured && !leproCreds.isConfigured) {
+            return BrianVoiceRouteResult(
+                intent = command.intent,
+                transcript = transcript,
+                message = "Neither Tuya nor Lepro+ lighting is configured.",
+                success = false,
+            )
+        }
+
+        return when (command.scene) {
+            BrianVoiceScene.GOODNIGHT -> executeGoodnightScene(appContext, command, transcript)
+            BrianVoiceScene.EVENING -> executeEveningScene(appContext, command, transcript)
+            BrianVoiceScene.FILMS -> executeFilmsScene(appContext, command, transcript)
+        }
+    }
+
+    /**
+     * Goodnight scene:
+     * Step 1: Turn OFF all lights and "monstersaurus".
+     * Step 2 (only after Step 1 completes): Turn ON "bedside light", "minisaurus", and "brothers".
+     */
+    private suspend fun executeGoodnightScene(
+        appContext: Context,
+        command: BrianVoiceCommand.Scene,
+        transcript: String,
+    ): BrianVoiceRouteResult {
+        val inventory = loadSceneInventory(appContext, includeTuyaScenes = false)
+
+        // Step 1: All lights + "monstersaurus" OFF
+        val monstersaurusMatched = matchSceneDevicesByNames(inventory, listOf("monstersaurus"), "Goodnight-Step1")
+        val step1Tuya = (inventory.tuyaLights + monstersaurusMatched.tuya).distinctBy { it.id }
+        val step1Lepro = (inventory.leproDevices + monstersaurusMatched.lepro).distinctBy { it.id }
+
+        Log.d(
+            TAG,
+            "Scene[Goodnight] Step 1 starting: turning OFF Tuya=${step1Tuya.map { it.name }}, Lepro=${step1Lepro.map { it.name }}"
+        )
+        val step1Results = dispatchScenePower(
+            appContext = appContext,
+            inventory = inventory,
+            tuyaTargets = step1Tuya,
+            leproTargets = step1Lepro,
+            turnOn = false,
+            logPrefix = "Scene[Goodnight] Step 1",
+        )
+        val step1Ok = step1Results.count { it.second == null }
+        Log.d(TAG, "Scene[Goodnight] Step 1 complete: $step1Ok/${step1Results.size} turned OFF")
+
+        // Brief settle pause after Step 1 finishes before starting Step 2
+        if (step1Results.isNotEmpty()) {
+            delay(150L)
+        }
+
+        // Step 2 (only after Step 1 completes): Turn ON "bedside light", "minisaurus", and "brothers"
+        val step2Matched = matchSceneDevicesByNames(
+            inventory = inventory,
+            targetNames = listOf("bedside light", "minisaurus", "brothers"),
+            sceneLabel = "Goodnight-Step2",
+        )
+        Log.d(
+            TAG,
+            "Scene[Goodnight] Step 2 starting: turning ON Tuya=${step2Matched.tuya.map { it.name }}, Lepro=${step2Matched.lepro.map { it.name }}"
+        )
+        val step2Results = dispatchScenePower(
+            appContext = appContext,
+            inventory = inventory,
+            tuyaTargets = step2Matched.tuya,
+            leproTargets = step2Matched.lepro,
+            turnOn = true,
+            logPrefix = "Scene[Goodnight] Step 2",
+        )
+        val step2Ok = step2Results.count { it.second == null }
+        val step2Names = step2Results.filter { it.second == null }.map { it.first }
+        Log.d(TAG, "Scene[Goodnight] Step 2 complete: $step2Ok/${step2Results.size} turned ON ($step2Names)")
+
+        val totalOk = step1Ok + step2Ok
+        val message = when {
+            totalOk > 0 -> {
+                val onPart = if (step2Names.isNotEmpty()) {
+                    "ON: ${step2Names.joinToString()}"
+                } else {
+                    "Step 2 targets not found"
+                }
+                "Goodnight — OFF $step1Ok/${step1Results.size} lights • $onPart."
+            }
+            inventory.discoveryErrors.isNotEmpty() ->
+                "Goodnight scene failed: ${inventory.discoveryErrors.joinToString("; ")}."
+            else ->
+                "Goodnight scene found no matching synced devices."
+        }
+
+        return BrianVoiceRouteResult(
+            intent = command.intent,
+            transcript = transcript,
+            message = message,
+            success = totalOk > 0,
+        )
+    }
+
+    /**
+     * Evening scene:
+     * Turn ON "big lamp" and "little lamp".
+     */
+    private suspend fun executeEveningScene(
+        appContext: Context,
+        command: BrianVoiceCommand.Scene,
+        transcript: String,
+    ): BrianVoiceRouteResult {
+        val inventory = loadSceneInventory(appContext, includeTuyaScenes = false)
+        val matched = matchSceneDevicesByNames(
+            inventory = inventory,
+            targetNames = listOf("big lamp", "little lamp"),
+            sceneLabel = "Evening",
+        )
+
+        if (matched.isEmpty) {
+            val msg = if (inventory.discoveryErrors.isNotEmpty()) {
+                "Evening scene failed: ${inventory.discoveryErrors.joinToString("; ")}."
+            } else {
+                "Evening scene could not find 'big lamp' or 'little lamp'."
+            }
+            Log.d(TAG, "Scene[Evening] no targets matched: $msg")
+            return BrianVoiceRouteResult(
+                intent = command.intent,
+                transcript = transcript,
+                message = msg,
+                success = false,
+            )
+        }
+
+        val results = dispatchScenePower(
+            appContext = appContext,
+            inventory = inventory,
+            tuyaTargets = matched.tuya,
+            leproTargets = matched.lepro,
+            turnOn = true,
+            logPrefix = "Scene[Evening]",
+        )
+        val okNames = results.filter { it.second == null }.map { it.first }
+        val failures = results.mapNotNull { (name, err) -> err?.let { "$name: $it" } }
+
+        val message = when {
+            okNames.isNotEmpty() && failures.isEmpty() ->
+                "Evening mode — turned on ${okNames.joinToString()}."
+            okNames.isNotEmpty() ->
+                "Evening mode — turned on ${okNames.joinToString()} (failed: ${failures.joinToString("; ")})."
+            else ->
+                "Evening mode failed: ${failures.joinToString("; ")}."
+        }
+
+        return BrianVoiceRouteResult(
+            intent = command.intent,
+            transcript = transcript,
+            message = message,
+            success = okNames.isNotEmpty(),
+        )
+    }
+
+    /**
+     * Films scene ("films", "film mode", "movie mode"):
+     * - Turn ON "big lamp" and "little lamp", set brightness to 30%, and set color to blue.
+     * - Turn ON "spots" and trigger the existing "spots to blue" automation (or set "spots"
+     *   color to blue directly if no matching automation is found).
+     * - Turn ON "brothers".
+     */
+    private suspend fun executeFilmsScene(
+        appContext: Context,
+        command: BrianVoiceCommand.Scene,
+        transcript: String,
+    ): BrianVoiceRouteResult {
+        val inventory = loadSceneInventory(appContext, includeTuyaScenes = true)
+
+        val lampsMatched = matchSceneDevicesByNames(inventory, listOf("big lamp", "little lamp"), "Films-Lamps")
+        val spotsMatched = matchSceneDevicesByNames(inventory, listOf("spots"), "Films-Spots")
+        val brothersMatched = matchSceneDevicesByNames(inventory, listOf("brothers"), "Films-Brothers")
+
+        return withContext(Dispatchers.IO) {
+            supervisorScope {
+                val lampsJob: Deferred<List<Pair<String, String?>>> = async<List<Pair<String, String?>>> {
+                    if (lampsMatched.isEmpty) {
+                        Log.d(TAG, "Scene[Films] no devices matched for 'big lamp' / 'little lamp'")
+                        emptyList()
+                    } else {
+                        dispatchSceneColor(
+                            appContext = appContext,
+                            inventory = inventory,
+                            tuyaTargets = lampsMatched.tuya,
+                            leproTargets = lampsMatched.lepro,
+                            hue = 240,
+                            brightnessPercent = 30,
+                            colorName = "blue",
+                            turnOn = true,
+                            logPrefix = "Scene[Films] Lamps",
+                        )
+                    }
+                }
+
+                val spotsJob: Deferred<List<Pair<String, String?>>> = async<List<Pair<String, String?>>> {
+                    val out = mutableListOf<Pair<String, String?>>()
+
+                    // 1. Turn ON "spots"
+                    if (!spotsMatched.isEmpty) {
+                        out.addAll(
+                            dispatchScenePower(
+                                appContext = appContext,
+                                inventory = inventory,
+                                tuyaTargets = spotsMatched.tuya,
+                                leproTargets = spotsMatched.lepro,
+                                turnOn = true,
+                                logPrefix = "Scene[Films] Spots-On",
+                            )
+                        )
+                    } else {
+                        Log.d(TAG, "Scene[Films] no synced device matched 'spots'")
+                    }
+
+                    // 2. Trigger existing "spots to blue" automation (Tuya Tap-to-Run or local automation)
+                    val matchedTuyaScene = inventory.tuyaScenes.firstOrNull {
+                        it.name.equals("spots to blue", ignoreCase = true) ||
+                            normalizeTranscript(it.name) == "spots to blue"
+                    }
+                    val matchedLocalAuto = inventory.localAutomations.firstOrNull {
+                        it.name.equals("spots to blue", ignoreCase = true) ||
+                            normalizeTranscript(it.name) == "spots to blue"
+                    }
+
+                    var automationSucceeded = false
+                    if (matchedTuyaScene != null && inventory.tuyaCreds.isConfigured) {
+                        try {
+                            tuyaClient.triggerScene(
+                                credentials = inventory.tuyaCreds,
+                                homeId = matchedTuyaScene.homeId,
+                                sceneId = matchedTuyaScene.id,
+                            )
+                            Log.d(
+                                TAG,
+                                "Scene[Films] triggered Tuya automation '${matchedTuyaScene.name}' (id=${matchedTuyaScene.id}) OK"
+                            )
+                            out.add("${matchedTuyaScene.name} (automation)" to null)
+                            automationSucceeded = true
+                        } catch (e: CancellationException) {
+                            throw e
+                        } catch (e: Exception) {
+                            val err = e.message ?: "Tuya scene trigger error"
+                            Log.d(TAG, "Scene[Films] Tuya automation '${matchedTuyaScene.name}' FAILED: $err")
+                            out.add("${matchedTuyaScene.name} (automation)" to err)
+                        }
+                    } else if (matchedLocalAuto != null) {
+                        val runRes = LightingAutomationManager.executeAutomation(appContext, matchedLocalAuto)
+                        Log.d(
+                            TAG,
+                            "Scene[Films] triggered local automation '${matchedLocalAuto.name}': success=${runRes.success}, msg='${runRes.summary}'"
+                        )
+                        out.add("${matchedLocalAuto.name} (automation)" to if (runRes.success) null else runRes.summary)
+                        automationSucceeded = runRes.success
+                    } else {
+                        Log.d(TAG, "Scene[Films] no automation named 'spots to blue' found; falling back to direct blue color on spots")
+                    }
+
+                    // 3. Fallback: set "spots" color to blue directly if no matching automation succeeded
+                    if (!automationSucceeded && !spotsMatched.isEmpty) {
+                        out.addAll(
+                            dispatchSceneColor(
+                                appContext = appContext,
+                                inventory = inventory,
+                                tuyaTargets = spotsMatched.tuya,
+                                leproTargets = spotsMatched.lepro,
+                                hue = 240,
+                                brightnessPercent = 100,
+                                colorName = "blue",
+                                turnOn = false,
+                                logPrefix = "Scene[Films] Spots-BlueFallback",
+                            )
+                        )
+                    }
+
+                    out
+                }
+
+                val brothersJob: Deferred<List<Pair<String, String?>>> = async<List<Pair<String, String?>>> {
+                    if (brothersMatched.isEmpty) {
+                        Log.d(TAG, "Scene[Films] no devices matched for 'brothers'")
+                        emptyList()
+                    } else {
+                        dispatchScenePower(
+                            appContext = appContext,
+                            inventory = inventory,
+                            tuyaTargets = brothersMatched.tuya,
+                            leproTargets = brothersMatched.lepro,
+                            turnOn = true,
+                            logPrefix = "Scene[Films] Brothers",
+                        )
+                    }
+                }
+
+                val allResults = lampsJob.await() + spotsJob.await() + brothersJob.await()
+                val okItems = allResults.filter { it.second == null }.map { it.first }.distinct()
+                val failItems = allResults.mapNotNull { (name, err) -> err?.let { "$name: $it" } }
+
+                Log.d(
+                    TAG,
+                    "Scene[Films] completed: ok=$okItems, failures=$failItems"
+                )
+
+                val message = when {
+                    okItems.isNotEmpty() && failItems.isEmpty() ->
+                        "Films mode — ${okItems.joinToString()}."
+                    okItems.isNotEmpty() ->
+                        "Films mode — ${okItems.joinToString()} (failed: ${failItems.joinToString("; ")})."
+                    failItems.isNotEmpty() ->
+                        "Films mode failed: ${failItems.joinToString("; ")}."
+                    inventory.discoveryErrors.isNotEmpty() ->
+                        "Films mode failed: ${inventory.discoveryErrors.joinToString("; ")}."
+                    else ->
+                        "Films mode found no matching synced devices or automations."
+                }
+
+                BrianVoiceRouteResult(
+                    intent = command.intent,
+                    transcript = transcript,
+                    message = message,
+                    success = okItems.isNotEmpty(),
+                )
+            }
+        }
+    }
+
     private suspend fun executeAllLights(
         appContext: Context,
         command: BrianVoiceCommand.AllLights,
@@ -949,8 +1637,8 @@ object BrianVoiceCommandRouter {
                             if (devices.isEmpty()) {
                                 CloudDispatchOutcome("Tuya", 0, 0, null)
                             } else {
-                                val outcomes = devices.map { device ->
-                                    async {
+                                val outcomes: List<Boolean> = devices.map { device ->
+                                    async<Boolean> {
                                         try {
                                             tuyaClient.toggleDevicePower(tuyaCreds, device, command.turnOn)
                                             true

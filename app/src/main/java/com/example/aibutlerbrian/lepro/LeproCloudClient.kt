@@ -208,6 +208,53 @@ class LeproCloudClient(
         publishBatch(context, credentials, batch)
     }
 
+    suspend fun setDeviceColor(
+        context: Context,
+        credentials: LeproCredentials,
+        deviceId: String,
+        hue: Int,
+        saturation: Int = 1000,
+        brightnessPercent: Int = 100,
+        turnOn: Boolean = true
+    ) {
+        setDevicesColor(
+            context = context,
+            credentials = credentials,
+            deviceIds = listOf(deviceId),
+            hue = hue,
+            saturation = saturation,
+            brightnessPercent = brightnessPercent,
+            turnOn = turnOn
+        )
+    }
+
+    suspend fun setDevicesColor(
+        context: Context,
+        credentials: LeproCredentials,
+        deviceIds: List<String>,
+        hue: Int,
+        saturation: Int = 1000,
+        brightnessPercent: Int = 100,
+        turnOn: Boolean = true
+    ) {
+        if (deviceIds.isEmpty()) return
+        val rawBrightness = LeproDevice.percentToRawBrightness(brightnessPercent)
+        val clampedHue = hue.coerceIn(0, 360)
+        val clampedSat = saturation.coerceIn(0, 1000)
+        val batch = deviceIds.map { id ->
+            val data = JSONObject()
+                .put("d2", 1)
+                .put("d3", rawBrightness)
+                .put("d4", clampedHue)
+                .put("d5", clampedSat)
+            if (turnOn) {
+                data.put("d1", 1)
+            }
+            id to data
+        }
+        publishBatch(context, credentials, batch)
+    }
+
     private suspend fun publishBatch(
         context: Context,
         credentials: LeproCredentials,

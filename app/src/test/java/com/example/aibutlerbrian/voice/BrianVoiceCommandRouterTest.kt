@@ -2,9 +2,14 @@ package com.example.aibutlerbrian.voice
 
 import com.example.aibutlerbrian.androidtv.AndroidTvKey
 import com.example.aibutlerbrian.androidtv.RemoteMessage
+import com.example.aibutlerbrian.lighting.AutomationTargetScope
+import com.example.aibutlerbrian.lighting.LightingAutomation
+import com.example.aibutlerbrian.lighting.LightingAutomationManager
 import com.example.aibutlerbrian.tuya.LightingRoom
 import com.example.aibutlerbrian.tuya.TuyaIrKey
 import com.example.aibutlerbrian.tuya.TuyaIrRemoteInfo
+import java.time.ZoneId
+import java.time.ZonedDateTime
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
@@ -17,6 +22,26 @@ class BrianVoiceCommandRouterTest {
         assertEquals(BrianVoiceIntent.CINEMA_ON, BrianVoiceCommandRouter.matchIntent("cinema mode"))
         assertEquals(BrianVoiceIntent.CINEMA_ON, BrianVoiceCommandRouter.matchIntent("Cinema Mode!"))
         assertEquals(BrianVoiceIntent.CINEMA_ON, BrianVoiceCommandRouter.matchIntent("Hey Brian, movie time"))
+    }
+
+    @Test
+    fun matchesGoodnightEveningAndFilmsScenes() {
+        assertEquals(BrianVoiceIntent.SCENE, BrianVoiceCommandRouter.matchIntent("goodnight"))
+        assertEquals(BrianVoiceCommand.Scene(BrianVoiceScene.GOODNIGHT), BrianVoiceCommandRouter.matchCommand("goodnight"))
+        assertEquals(BrianVoiceCommand.Scene(BrianVoiceScene.GOODNIGHT), BrianVoiceCommandRouter.matchCommand("Good Night"))
+        assertEquals(BrianVoiceCommand.Scene(BrianVoiceScene.GOODNIGHT), BrianVoiceCommandRouter.matchCommand("bedtime"))
+        assertEquals(BrianVoiceCommand.Scene(BrianVoiceScene.GOODNIGHT), BrianVoiceCommandRouter.matchCommand("Hey Brian, bedtime"))
+
+        assertEquals(BrianVoiceIntent.SCENE, BrianVoiceCommandRouter.matchIntent("evening"))
+        assertEquals(BrianVoiceCommand.Scene(BrianVoiceScene.EVENING), BrianVoiceCommandRouter.matchCommand("evening"))
+        assertEquals(BrianVoiceCommand.Scene(BrianVoiceScene.EVENING), BrianVoiceCommandRouter.matchCommand("evening mode"))
+        assertEquals(BrianVoiceCommand.Scene(BrianVoiceScene.EVENING), BrianVoiceCommandRouter.matchCommand("Hey Brian, Evening Mode please"))
+
+        assertEquals(BrianVoiceIntent.SCENE, BrianVoiceCommandRouter.matchIntent("films"))
+        assertEquals(BrianVoiceCommand.Scene(BrianVoiceScene.FILMS), BrianVoiceCommandRouter.matchCommand("films"))
+        assertEquals(BrianVoiceCommand.Scene(BrianVoiceScene.FILMS), BrianVoiceCommandRouter.matchCommand("film mode"))
+        assertEquals(BrianVoiceCommand.Scene(BrianVoiceScene.FILMS), BrianVoiceCommandRouter.matchCommand("movie mode"))
+        assertEquals(BrianVoiceCommand.Scene(BrianVoiceScene.FILMS), BrianVoiceCommandRouter.matchCommand("Hey Brian, Movie Mode"))
     }
 
     @Test
@@ -197,6 +222,34 @@ class BrianVoiceCommandRouterTest {
             RemoteMessage.AppLinkLaunchRequest("https://www.discoveryplus.com/"),
             decoded
         )
+    }
+
+    @Test
+    fun computesLightingAutomationDelayAndFormatting() {
+        val zone = ZoneId.of("Europe/London")
+        val now = ZonedDateTime.of(2026, 12, 7, 18, 0, 0, 0, zone)
+        // 19:00 same day = 1 hour (3,600,000 ms)
+        assertEquals(
+            3_600_000L,
+            LightingAutomationManager.computeInitialDelayMillis(19, 0, now)
+        )
+        // 17:00 already passed -> tomorrow at 17:00 = 23 hours
+        assertEquals(
+            23L * 3_600_000L,
+            LightingAutomationManager.computeInitialDelayMillis(17, 0, now)
+        )
+
+        val evening = LightingAutomation(
+            id = "evening",
+            name = "Evening Lights On",
+            enabled = true,
+            hour = 19,
+            minute = 5,
+            turnOn = true,
+            targetScope = AutomationTargetScope.LIVING_ROOM,
+        )
+        assertEquals("19:05", evening.formattedTime())
+        assertEquals("Living Room", evening.targetDescription())
     }
 
     @Test

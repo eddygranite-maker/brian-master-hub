@@ -25,7 +25,9 @@ import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
+import androidx.compose.material3.Checkbox
 import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
@@ -38,6 +40,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -60,6 +63,9 @@ import com.example.aibutlerbrian.lepro.LeproCloudClient
 import com.example.aibutlerbrian.lepro.LeproCredentials
 import com.example.aibutlerbrian.lepro.LeproDevice
 import com.example.aibutlerbrian.lepro.LeproPrefs
+import com.example.aibutlerbrian.lighting.AutomationTargetScope
+import com.example.aibutlerbrian.lighting.LightingAutomation
+import com.example.aibutlerbrian.lighting.LightingAutomationManager
 import com.example.aibutlerbrian.tuya.LightingRoom
 import com.example.aibutlerbrian.tuya.TuyaApiException
 import com.example.aibutlerbrian.tuya.TuyaCloudClient
@@ -70,6 +76,7 @@ import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.launch
+import java.util.Locale
 import kotlin.math.roundToInt
 
 private val sharedTuyaClient = TuyaCloudClient()
@@ -138,6 +145,10 @@ internal fun LightingScreen(
 
     var showTuyaSettingsDialog by remember { mutableStateOf(false) }
     var showLeproSettingsDialog by remember { mutableStateOf(false) }
+    var automations by remember { mutableStateOf(LightingAutomationManager.loadAutomations(context)) }
+    var editingAutomation by remember { mutableStateOf<LightingAutomation?>(null) }
+    var isCreatingNewAutomation by remember { mutableStateOf(false) }
+    var runningAutomationId by remember { mutableStateOf<String?>(null) }
 
     val anyConfigured = tuyaCredentials.isConfigured || leproCredentials.isConfigured
 
@@ -223,6 +234,7 @@ internal fun LightingScreen(
     }
 
     LaunchedEffect(Unit) {
+        LightingAutomationManager.syncAllSchedules(context)
         if (tuyaCredentials.isConfigured || leproCredentials.isConfigured) {
             refreshAll(tuyaCredentials, leproCredentials)
         }
@@ -710,6 +722,64 @@ internal fun LightingScreen(
                 )
             }
 
+            item(key = "lighting_automations_card") {
+                LightingAutomationsCard(
+                    automations = automations,
+                    runningAutomationId = runningAutomationId,
+                    onToggleEnabled = { automation, enabled ->
+                        automations = LightingAutomationManager.setAutomationEnabled(
+                            context = context,
+                            automationId = automation.id,
+                            enabled = enabled,
+                        )
+                        statusBanner = if (enabled) {
+                            "Scheduled '${automation.name}' daily at ${automation.formattedTime()}."
+                        } else {
+                            "Disabled '${automation.name}'."
+                        }
+                    },
+                    onEdit = { automation ->
+                        isCreatingNewAutomation = false
+                        editingAutomation = automation
+                    },
+                    onRunNow = { automation ->
+                        if (runningAutomationId != null) return@LightingAutomationsCard
+                        scope.launch {
+                            runningAutomationId = automation.id
+                            inlineError = null
+                            statusBanner = null
+                            try {
+                                val res = LightingAutomationManager.executeAutomation(context, automation)
+                                LightingAutomationManager.recordLastRunSummary(context, automation.id, res.summary)
+                                automations = LightingAutomationManager.loadAutomations(context)
+                                if (res.success) {
+                                    statusBanner = res.summary
+                                    if (anyConfigured) {
+                                        refreshAll(tuyaCredentials, leproCredentials)
+                                    }
+                                } else {
+                                    inlineError = res.summary
+                                }
+                            } finally {
+                                runningAutomationId = null
+                            }
+                        }
+                    },
+                    onAddNew = {
+                        isCreatingNewAutomation = true
+                        editingAutomation = LightingAutomation(
+                            id = LightingAutomationManager.newAutomationId(),
+                            name = "Evening Lights On",
+                            enabled = true,
+                            hour = 19,
+                            minute = 30,
+                            turnOn = true,
+                            targetScope = AutomationTargetScope.ALL_LIGHTS,
+                        )
+                    },
+                )
+            }
+
             if (!anyConfigured) {
                 item(key = "setup_card") {
                     Card(
@@ -856,6 +926,39 @@ internal fun LightingScreen(
                 statusBanner = "Connected to Lepro+ (${discoveredDevices.size} ${if (discoveredDevices.size == 1) "bulb" else "bulbs"})."
                 showLeproSettingsDialog = false
             }
+        )
+    }
+
+    editingAutomation?.let { draft ->
+        LightingAutomationEditorDialog(
+            initialAutomation = draft,
+            isNew = isCreatingNewAutomation,
+            tuyaBulbs = tuyaBulbs,
+            leproBulbs = leproBulbs,
+            onDismiss = {
+                editingAutomation = null
+                isCreatingNewAutomation = false
+            },
+            onSave = { updated ->
+                automations = LightingAutomationManager.upsertAutomation(context, updated)
+                statusBanner = if (updated.enabled) {
+                    "Saved '${updated.name}' (${updated.formattedTime()} • ${updated.targetDescription()})."
+                } else {
+                    "Saved '${updated.name}' (disabled)."
+                }
+                editingAutomation = null
+                isCreatingNewAutomation = false
+            },
+            onDelete = if (!isCreatingNewAutomation) {
+                {
+                    automations = LightingAutomationManager.deleteAutomation(context, draft.id)
+                    statusBanner = "Deleted '${draft.name}'."
+                    editingAutomation = null
+                    isCreatingNewAutomation = false
+                }
+            } else {
+                null
+            },
         )
     }
 }
@@ -1602,5 +1705,520 @@ private fun TuyaSettingsDialog(
                 Text("Cancel")
             }
         }
+    )
+}
+
+@Composable
+private fun LightingAutomationsCard(
+    automations: List<LightingAutomation>,
+    runningAutomationId: String?,
+    onToggleEnabled: (LightingAutomation, Boolean) -> Unit,
+    onEdit: (LightingAutomation) -> Unit,
+    onRunNow: (LightingAutomation) -> Unit,
+    onAddNew: () -> Unit,
+) {
+    val activeCount = automations.count { it.enabled }
+
+    Card(
+        modifier = Modifier.fillMaxWidth(),
+        shape = RoundedCornerShape(18.dp),
+        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+        border = BorderStroke(
+            width = if (activeCount > 0) 1.2.dp else 1.dp,
+            color = if (activeCount > 0) BulbOnGold.copy(alpha = 0.65f) else MaterialTheme.colorScheme.outlineVariant,
+        )
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(14.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp)
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween
+            ) {
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                        text = "⏰ Automations",
+                        style = MaterialTheme.typography.titleMedium,
+                        fontWeight = FontWeight.Bold,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                    Text(
+                        text = if (activeCount == 0) {
+                            "Daily Tuya & Lepro+ schedules (none active)"
+                        } else {
+                            "$activeCount active daily ${if (activeCount == 1) "schedule" else "schedules"}"
+                        },
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
+
+                OutlinedButton(
+                    onClick = onAddNew,
+                    shape = RoundedCornerShape(12.dp),
+                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp),
+                ) {
+                    Text("+ Add", fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
+                }
+            }
+
+            if (automations.isEmpty()) {
+                Text(
+                    text = "Tap + Add to schedule daily lights on/off across Tuya and Lepro+.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            } else {
+                automations.forEachIndexed { index, automation ->
+                    if (index > 0) {
+                        HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+                    }
+                    val isRunning = runningAutomationId == automation.id
+                    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(10.dp),
+                        ) {
+                            Column(
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .clickable { onEdit(automation) }
+                            ) {
+                                Text(
+                                    text = automation.name,
+                                    style = MaterialTheme.typography.titleSmall,
+                                    fontWeight = FontWeight.SemiBold,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                                val actionLabel = if (automation.turnOn) "☀ On" else "☾ Off"
+                                Text(
+                                    text = "${automation.formattedTime()} • $actionLabel • ${automation.targetDescription()}",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = if (automation.enabled) BulbOnGold else MaterialTheme.colorScheme.onSurfaceVariant,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                                if (automation.lastRunSummary.isNotBlank()) {
+                                    Text(
+                                        text = "Last: ${automation.lastRunSummary}",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                    )
+                                }
+                            }
+
+                            Switch(
+                                checked = automation.enabled,
+                                onCheckedChange = { checked -> onToggleEnabled(automation, checked) },
+                                enabled = !isRunning,
+                            )
+                        }
+
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        ) {
+                            OutlinedButton(
+                                onClick = { onEdit(automation) },
+                                enabled = !isRunning,
+                                modifier = Modifier.weight(1f),
+                                shape = RoundedCornerShape(10.dp),
+                                contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp),
+                            ) {
+                                Text("Edit Time & Lights", fontSize = 12.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                            }
+                            OutlinedButton(
+                                onClick = { onRunNow(automation) },
+                                enabled = runningAutomationId == null,
+                                shape = RoundedCornerShape(10.dp),
+                                contentPadding = PaddingValues(horizontal = 12.dp, vertical = 4.dp),
+                            ) {
+                                if (isRunning) {
+                                    CircularProgressIndicator(
+                                        modifier = Modifier.size(14.dp),
+                                        strokeWidth = 2.dp,
+                                    )
+                                } else {
+                                    Text("Run Now", fontSize = 12.sp)
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun LightingAutomationEditorDialog(
+    initialAutomation: LightingAutomation,
+    isNew: Boolean,
+    tuyaBulbs: List<TuyaDevice>,
+    leproBulbs: List<LeproDevice>,
+    onDismiss: () -> Unit,
+    onSave: (LightingAutomation) -> Unit,
+    onDelete: (() -> Unit)?,
+) {
+    var name by remember(initialAutomation.id) { mutableStateOf(initialAutomation.name) }
+    var enabled by remember(initialAutomation.id) { mutableStateOf(initialAutomation.enabled) }
+    var hour by remember(initialAutomation.id) { mutableIntStateOf(initialAutomation.safeHour) }
+    var minute by remember(initialAutomation.id) { mutableIntStateOf(initialAutomation.safeMinute) }
+    var turnOn by remember(initialAutomation.id) { mutableStateOf(initialAutomation.turnOn) }
+    var targetScope by remember(initialAutomation.id) { mutableStateOf(initialAutomation.targetScope) }
+    var selectedDeviceKeys by remember(initialAutomation.id) { mutableStateOf(initialAutomation.selectedDeviceKeys) }
+
+    val formattedTime = String.format(Locale.UK, "%02d:%02d", hour, minute)
+    val canSave = name.trim().isNotBlank() &&
+        (targetScope != AutomationTargetScope.SELECTED_DEVICES || selectedDeviceKeys.isNotEmpty())
+
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = {
+            Text(
+                text = if (isNew) "New Lighting Schedule" else "Edit Schedule",
+                fontWeight = FontWeight.Bold,
+            )
+        },
+        text = {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .verticalScroll(rememberScrollState()),
+                verticalArrangement = Arrangement.spacedBy(12.dp),
+            ) {
+                OutlinedTextField(
+                    value = name,
+                    onValueChange = { name = it },
+                    label = { Text("Schedule Name") },
+                    placeholder = { Text("e.g. Evening Lights On") },
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth(),
+                )
+
+                // Action: Turn On / Turn Off
+                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    Text(
+                        text = "Action",
+                        style = MaterialTheme.typography.titleSmall,
+                        fontWeight = FontWeight.SemiBold,
+                    )
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        val onSelected = turnOn
+                        if (onSelected) {
+                            Button(
+                                onClick = { turnOn = true },
+                                modifier = Modifier.weight(1f),
+                                shape = RoundedCornerShape(10.dp),
+                            ) {
+                                Text("☀ Turn On", fontSize = 12.sp)
+                            }
+                            OutlinedButton(
+                                onClick = { turnOn = false },
+                                modifier = Modifier.weight(1f),
+                                shape = RoundedCornerShape(10.dp),
+                            ) {
+                                Text("☾ Turn Off", fontSize = 12.sp)
+                            }
+                        } else {
+                            OutlinedButton(
+                                onClick = { turnOn = true },
+                                modifier = Modifier.weight(1f),
+                                shape = RoundedCornerShape(10.dp),
+                            ) {
+                                Text("☀ Turn On", fontSize = 12.sp)
+                            }
+                            Button(
+                                onClick = { turnOn = false },
+                                modifier = Modifier.weight(1f),
+                                shape = RoundedCornerShape(10.dp),
+                            ) {
+                                Text("☾ Turn Off", fontSize = 12.sp)
+                            }
+                        }
+                    }
+                }
+
+                // Daily Time Picker (Hour + Minute steppers + quick presets)
+                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Text(
+                            text = "Daily Time",
+                            style = MaterialTheme.typography.titleSmall,
+                            fontWeight = FontWeight.SemiBold,
+                        )
+                        Text(
+                            text = formattedTime,
+                            style = MaterialTheme.typography.titleMedium,
+                            fontWeight = FontWeight.Bold,
+                            color = BulbOnGold,
+                        )
+                    }
+
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        // Hour stepper
+                        Surface(
+                            modifier = Modifier.weight(1f),
+                            shape = RoundedCornerShape(12.dp),
+                            color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.45f),
+                            border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+                        ) {
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(horizontal = 6.dp, vertical = 4.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                            ) {
+                                TextButton(
+                                    onClick = { hour = (hour + 23) % 24 },
+                                    contentPadding = PaddingValues(horizontal = 6.dp, vertical = 0.dp),
+                                ) { Text("−", fontSize = 18.sp) }
+                                Text(
+                                    text = String.format(Locale.UK, "%02dh", hour),
+                                    style = MaterialTheme.typography.titleSmall,
+                                    fontWeight = FontWeight.Bold,
+                                )
+                                TextButton(
+                                    onClick = { hour = (hour + 1) % 24 },
+                                    contentPadding = PaddingValues(horizontal = 6.dp, vertical = 0.dp),
+                                ) { Text("+", fontSize = 18.sp) }
+                            }
+                        }
+
+                        // Minute stepper (5-min increments)
+                        Surface(
+                            modifier = Modifier.weight(1f),
+                            shape = RoundedCornerShape(12.dp),
+                            color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.45f),
+                            border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+                        ) {
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(horizontal = 6.dp, vertical = 4.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                            ) {
+                                TextButton(
+                                    onClick = { minute = (minute + 55) % 60 },
+                                    contentPadding = PaddingValues(horizontal = 6.dp, vertical = 0.dp),
+                                ) { Text("−", fontSize = 18.sp) }
+                                Text(
+                                    text = String.format(Locale.UK, "%02dm", minute),
+                                    style = MaterialTheme.typography.titleSmall,
+                                    fontWeight = FontWeight.Bold,
+                                )
+                                TextButton(
+                                    onClick = { minute = (minute + 5) % 60 },
+                                    contentPadding = PaddingValues(horizontal = 6.dp, vertical = 0.dp),
+                                ) { Text("+", fontSize = 18.sp) }
+                            }
+                        }
+                    }
+
+                    // Quick time presets
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    ) {
+                        val presets = listOf(18 to 0, 19 to 0, 22 to 30, 23 to 0)
+                        presets.forEach { (ph, pm) ->
+                            val label = String.format(Locale.UK, "%02d:%02d", ph, pm)
+                            OutlinedButton(
+                                onClick = {
+                                    hour = ph
+                                    minute = pm
+                                },
+                                modifier = Modifier.weight(1f),
+                                shape = RoundedCornerShape(8.dp),
+                                contentPadding = PaddingValues(horizontal = 2.dp, vertical = 4.dp),
+                            ) {
+                                Text(label, fontSize = 11.sp, maxLines = 1)
+                            }
+                        }
+                    }
+                }
+
+                // Target Scope: All Lights / Living Room / Bedroom / Specific Lights
+                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    Text(
+                        text = "Rooms / Lights",
+                        style = MaterialTheme.typography.titleSmall,
+                        fontWeight = FontWeight.SemiBold,
+                    )
+                    val scopeRows = AutomationTargetScope.entries.chunked(2)
+                    scopeRows.forEach { pair ->
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        ) {
+                            pair.forEach { option ->
+                                val selected = targetScope == option
+                                Surface(
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .clip(RoundedCornerShape(10.dp))
+                                        .clickable { targetScope = option },
+                                    shape = RoundedCornerShape(10.dp),
+                                    color = if (selected) {
+                                        MaterialTheme.colorScheme.primaryContainer
+                                    } else {
+                                        Color.Transparent
+                                    },
+                                    border = BorderStroke(
+                                        1.dp,
+                                        if (selected) MaterialTheme.colorScheme.primary
+                                        else MaterialTheme.colorScheme.outlineVariant,
+                                    ),
+                                ) {
+                                    Box(
+                                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 9.dp),
+                                        contentAlignment = Alignment.Center,
+                                    ) {
+                                        Text(
+                                            text = option.label,
+                                            style = MaterialTheme.typography.labelMedium,
+                                            fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
+                                            color = if (selected) {
+                                                MaterialTheme.colorScheme.onPrimaryContainer
+                                            } else {
+                                                MaterialTheme.colorScheme.onSurfaceVariant
+                                            },
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis,
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                    }
+
+                    if (targetScope == AutomationTargetScope.SELECTED_DEVICES) {
+                        val allOptions = buildList {
+                            tuyaBulbs.forEach { add(LightingAutomationManager.tuyaDeviceKey(it.id) to "${it.name} (Tuya)") }
+                            leproBulbs.forEach { add(LightingAutomationManager.leproDeviceKey(it.id) to "${it.name} (Lepro+)") }
+                        }
+                        if (allOptions.isEmpty()) {
+                            Text(
+                                text = "Refresh lights first so synced Tuya and Lepro+ devices appear here.",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                        } else {
+                            allOptions.forEach { (key, label) ->
+                                val checked = key in selectedDeviceKeys
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .clip(RoundedCornerShape(8.dp))
+                                        .clickable {
+                                            selectedDeviceKeys = if (checked) {
+                                                selectedDeviceKeys - key
+                                            } else {
+                                                selectedDeviceKeys + key
+                                            }
+                                        }
+                                        .padding(vertical = 2.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                ) {
+                                    Checkbox(
+                                        checked = checked,
+                                        onCheckedChange = { isChecked ->
+                                            selectedDeviceKeys = if (isChecked) {
+                                                selectedDeviceKeys + key
+                                            } else {
+                                                selectedDeviceKeys - key
+                                            }
+                                        },
+                                    )
+                                    Text(
+                                        text = label,
+                                        style = MaterialTheme.typography.bodyMedium,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+
+                // Enable toggle
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Text(
+                        text = "Schedule Enabled",
+                        style = MaterialTheme.typography.titleSmall,
+                        fontWeight = FontWeight.SemiBold,
+                    )
+                    Switch(
+                        checked = enabled,
+                        onCheckedChange = { enabled = it },
+                    )
+                }
+
+                if (onDelete != null) {
+                    OutlinedButton(
+                        onClick = onDelete,
+                        modifier = Modifier.fillMaxWidth(),
+                        shape = RoundedCornerShape(10.dp),
+                        border = BorderStroke(1.dp, ErrorBorderRed),
+                    ) {
+                        Text("Delete Schedule", color = ErrorTextLight)
+                    }
+                }
+            }
+        },
+        confirmButton = {
+            Button(
+                onClick = {
+                    onSave(
+                        initialAutomation.copy(
+                            name = name.trim(),
+                            enabled = enabled,
+                            hour = hour,
+                            minute = minute,
+                            turnOn = turnOn,
+                            targetScope = targetScope,
+                            selectedDeviceKeys = selectedDeviceKeys,
+                        )
+                    )
+                },
+                enabled = canSave,
+            ) {
+                Text("Save")
+            }
+        },
+        dismissButton = {
+            TextButton(onClick = onDismiss) {
+                Text("Cancel")
+            }
+        },
     )
 }
