@@ -238,6 +238,7 @@ fun DashboardScreen(modifier: Modifier = Modifier) {
 
         "entertainment/lighting" -> LightingScreen(
             modifier = modifier,
+            onOpenStreaming = { currentRoute = "entertainment/streaming" },
             onBack = { currentRoute = "entertainment" }
         )
 

@@ -50,6 +50,7 @@
         <package android:name="com.curiosity.curiositystream" />
         <package android:name="com.google.android.apps.chromecast.app" />
         <package android:name="com.amazon.mShop.android.shopping" />
+        <package android:name="svarzee.android.apps.adb_mouse" />
     </queries>
 
     <application

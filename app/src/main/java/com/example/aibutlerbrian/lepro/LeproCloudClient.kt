@@ -178,14 +178,34 @@ class LeproCloudClient(
         brightnessPercent: Int,
         turnOn: Boolean = false
     ) {
+        setDevicesBrightness(
+            context = context,
+            credentials = credentials,
+            deviceIds = listOf(deviceId),
+            brightnessPercent = brightnessPercent,
+            turnOn = turnOn
+        )
+    }
+
+    suspend fun setDevicesBrightness(
+        context: Context,
+        credentials: LeproCredentials,
+        deviceIds: List<String>,
+        brightnessPercent: Int,
+        turnOn: Boolean = false
+    ) {
+        if (deviceIds.isEmpty()) return
         val raw = LeproDevice.percentToRawBrightness(brightnessPercent)
-        val data = JSONObject()
-            .put("d2", 0)
-            .put("d3", raw)
-        if (turnOn) {
-            data.put("d1", 1)
+        val batch = deviceIds.map { id ->
+            val data = JSONObject()
+                .put("d2", 0)
+                .put("d3", raw)
+            if (turnOn) {
+                data.put("d1", 1)
+            }
+            id to data
         }
-        publishBatch(context, credentials, listOf(deviceId to data))
+        publishBatch(context, credentials, batch)
     }
 
     private suspend fun publishBatch(

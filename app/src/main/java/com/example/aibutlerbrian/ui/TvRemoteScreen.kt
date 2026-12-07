@@ -1,10 +1,14 @@
 package com.example.aibutlerbrian.ui
 
+import android.content.Intent
 import android.widget.Toast
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
@@ -21,15 +25,20 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.pager.HorizontalPager
 import androidx.compose.foundation.pager.rememberPagerState
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.Slider
+import androidx.compose.material3.SliderDefaults
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -38,6 +47,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -47,8 +57,11 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.input.pointer.positionChange
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
@@ -60,11 +73,17 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.example.aibutlerbrian.androidtv.AdbMouseClient
+import com.example.aibutlerbrian.androidtv.AdbMouseManager
+import com.example.aibutlerbrian.androidtv.AdbMouseState
 import com.example.aibutlerbrian.androidtv.AndroidTvKey
 import com.example.aibutlerbrian.androidtv.AndroidTvState
 import com.example.aibutlerbrian.tv.TvRoom
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.launch
+import java.util.Locale
+import kotlin.math.abs
+import kotlin.math.hypot
 
 private val RemoteBodyTop = Color(0xFF202724)
 private val RemoteBodyBottom = Color(0xFF0E1311)
@@ -125,7 +144,66 @@ fun TvRemoteScreen(
         }
     }
 
-    val pagerState = rememberPagerState(initialPage = 0, pageCount = { 2 })
+    val pagerState = rememberPagerState(initialPage = 0, pageCount = { 3 })
+
+    val effectiveAdbHost = savedHost.ifBlank { DEFAULT_LIVING_ROOM_IP }
+    val adbMouse = remember(effectiveAdbHost) {
+        AdbMouseManager.getOrCreateClient(context, effectiveAdbHost)
+    }
+    val adbState by (adbMouse?.state?.collectAsState()
+        ?: remember { mutableStateOf<AdbMouseState>(AdbMouseState.Disconnected) })
+    val cursorPos by (adbMouse?.cursor?.collectAsState()
+        ?: remember { mutableStateOf(AdbMouseClient.DEFAULT_SCREEN_WIDTH / 2 to AdbMouseClient.DEFAULT_SCREEN_HEIGHT / 2) })
+
+    val initialScreenSize = remember { AdbMouseManager.loadScreenSize(context) }
+    var adbWidthInput by remember { mutableStateOf(initialScreenSize.first.toString()) }
+    var adbHeightInput by remember { mutableStateOf(initialScreenSize.second.toString()) }
+    var pointerSpeed by remember { mutableFloatStateOf(AdbMouseManager.loadPointerSpeed(context)) }
+
+    // Auto-connect ADB TCP (port 5555) when switching to the Mouse panel.
+    LaunchedEffect(pagerState.currentPage, adbMouse) {
+        if (pagerState.currentPage == 2 && adbMouse != null) {
+            val st = adbMouse.state.value
+            if (st is AdbMouseState.Disconnected || st is AdbMouseState.Error) {
+                adbMouse.connect()
+            }
+        }
+    }
+
+    fun runAdbAction(actionLabel: String, block: suspend (AdbMouseClient) -> Result<Unit>) {
+        val client = adbMouse
+        if (client == null) {
+            Toast.makeText(context, "Configure TV IP in Settings (⚙) first.", Toast.LENGTH_SHORT).show()
+            return
+        }
+        scope.launch {
+            val result = block(client)
+            result.onFailure { err ->
+                Toast.makeText(
+                    context,
+                    "$actionLabel failed: ${err.message ?: "ADB error"}",
+                    Toast.LENGTH_SHORT
+                ).show()
+            }
+        }
+    }
+
+    fun openFullCursorApp() {
+        val intent = context.packageManager.getLaunchIntentForPackage(AdbMouseClient.FULL_CURSOR_APP_PACKAGE)
+        if (intent == null) {
+            Toast.makeText(
+                context,
+                "ADB Mouse app (${AdbMouseClient.FULL_CURSOR_APP_PACKAGE}) is not installed.",
+                Toast.LENGTH_LONG
+            ).show()
+            return
+        }
+        try {
+            context.startActivity(Intent(intent).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+        } catch (_: Exception) {
+            Toast.makeText(context, "Could not launch Full Cursor App.", Toast.LENGTH_SHORT).show()
+        }
+    }
 
     fun sendTvKey(key: AndroidTvKey, label: String) {
         val activeRemote = remote
@@ -330,7 +408,7 @@ fun TvRemoteScreen(
             )
         }
 
-        // 3. Center area: HorizontalPager with 2 pages (D-Pad & 3x4 Number Pad) + dot indicators
+        // 3. Center area: HorizontalPager with 3 pages (D-Pad, Numpad, Mouse) + selectable tab strip
         Column(
             modifier = Modifier
                 .weight(1f)
@@ -340,45 +418,82 @@ fun TvRemoteScreen(
         ) {
             HorizontalPager(
                 state = pagerState,
+                userScrollEnabled = pagerState.currentPage != 2,
                 modifier = Modifier
                     .weight(1f)
                     .fillMaxWidth()
             ) { page ->
-                if (page == 0) {
-                    CircularDPadPage(
+                when (page) {
+                    0 -> CircularDPadPage(
                         onUp = { sendTvKey(AndroidTvKey.DPadUp, "Up") },
                         onDown = { sendTvKey(AndroidTvKey.DPadDown, "Down") },
                         onLeft = { sendTvKey(AndroidTvKey.DPadLeft, "Left") },
                         onRight = { sendTvKey(AndroidTvKey.DPadRight, "Right") },
                         onOk = { sendTvKey(AndroidTvKey.DPadCenter, "OK") }
                     )
-                } else {
-                    NumberPadPage(
+
+                    1 -> NumberPadPage(
                         onKey = { key, label -> sendTvKey(key, label) }
+                    )
+
+                    else -> MouseTrackpadPage(
+                        adbState = adbState,
+                        host = effectiveAdbHost,
+                        cursorPos = cursorPos,
+                        screenSize = adbMouse?.currentScreenSize
+                            ?: (AdbMouseClient.DEFAULT_SCREEN_WIDTH to AdbMouseClient.DEFAULT_SCREEN_HEIGHT),
+                        pointerSpeed = pointerSpeed,
+                        onConnectClick = {
+                            runAdbAction("ADB Connect") { it.connect() }
+                        },
+                        onMoveDelta = { dx, dy ->
+                            adbMouse?.moveCursorBy(dx, dy, pointerSpeed)
+                        },
+                        onLeftClick = {
+                            runAdbAction("Left Click") { it.leftClick() }
+                        },
+                        onRightClickBack = {
+                            runAdbAction("Right Click (Back)") { it.rightClickBack() }
+                        },
+                        onScroll = { scrollDown ->
+                            runAdbAction("Scroll") { it.scrollVertical(scrollDown) }
+                        },
+                        onPointerSpeedChange = { speed ->
+                            pointerSpeed = speed
+                            AdbMouseManager.savePointerSpeed(context, speed)
+                        },
+                        onOpenFullCursorApp = ::openFullCursorApp
                     )
                 }
             }
 
             Spacer(modifier = Modifier.height(6.dp))
 
-            // Page dot indicators
+            // 3-panel tab strip (D-Pad | Numpad | Mouse)
             Row(
-                horizontalArrangement = Arrangement.spacedBy(10.dp),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                repeat(2) { index ->
+                val pageLabels = listOf("D-Pad", "Numpad", "Mouse")
+                pageLabels.forEachIndexed { index, tabLabel ->
                     val selected = pagerState.currentPage == index
-                    Box(
-                        modifier = Modifier
-                            .size(if (selected) 10.dp else 7.dp)
-                            .clip(CircleShape)
-                            .background(
-                                if (selected) RemoteAccent else RemoteTextMuted.copy(alpha = 0.35f)
-                            )
-                            .clickable {
-                                scope.launch { pagerState.animateScrollToPage(index) }
-                            }
-                    )
+                    Surface(
+                        onClick = { scope.launch { pagerState.animateScrollToPage(index) } },
+                        shape = RoundedCornerShape(999.dp),
+                        color = if (selected) RemoteButtonElevated else RemoteButtonBg.copy(alpha = 0.55f),
+                        border = BorderStroke(
+                            1.dp,
+                            if (selected) RemoteAccent.copy(alpha = 0.85f) else Color.White.copy(alpha = 0.08f)
+                        )
+                    ) {
+                        Text(
+                            text = tabLabel,
+                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 4.dp),
+                            color = if (selected) RemoteAccent else RemoteTextMuted,
+                            fontSize = 11.sp,
+                            fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium
+                        )
+                    }
                 }
             }
         }
@@ -438,12 +553,20 @@ fun TvRemoteScreen(
                         onClick = { sendTvKey(AndroidTvKey.Home, "Home") }
                     )
                     LabeledCircularButton(
-                        symbol = if (pagerState.currentPage == 0) "123" else "✛",
-                        label = if (pagerState.currentPage == 0) "Pad" else "D-Pad",
-                        highlighted = pagerState.currentPage == 1,
+                        symbol = when (pagerState.currentPage) {
+                            0 -> "123"
+                            1 -> "🖱"
+                            else -> "✛"
+                        },
+                        label = when (pagerState.currentPage) {
+                            0 -> "Pad"
+                            1 -> "Mouse"
+                            else -> "D-Pad"
+                        },
+                        highlighted = pagerState.currentPage != 0,
                         onClick = {
                             scope.launch {
-                                val next = if (pagerState.currentPage == 0) 1 else 0
+                                val next = (pagerState.currentPage + 1) % 3
                                 pagerState.animateScrollToPage(next)
                             }
                         }
@@ -581,6 +704,7 @@ fun TvRemoteScreen(
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
+                    .verticalScroll(rememberScrollState())
                     .padding(horizontal = 20.dp)
                     .padding(bottom = 28.dp),
                 verticalArrangement = Arrangement.spacedBy(12.dp)
@@ -710,6 +834,99 @@ fun TvRemoteScreen(
                         ) {
                             Text("Forget")
                         }
+                    }
+                }
+
+                HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+
+                // ADB Mouse (port 5555) settings & adjustable TV screen coordinates
+                val adbSummary = when (val st = adbState) {
+                    is AdbMouseState.Connected -> "Connected to ${st.host}:${st.port}"
+                    is AdbMouseState.AwaitingAuthorization -> "Awaiting TV Authorization — allow debugging prompt on TCL TV"
+                    is AdbMouseState.Connecting -> "Connecting to ${st.host}:${st.port}…"
+                    is AdbMouseState.Error -> "ADB error (${st.host}:${st.port}): ${st.message}"
+                    is AdbMouseState.Disconnected -> "Disconnected ($effectiveAdbHost:5555)"
+                }
+
+                Text(
+                    text = "ADB Mouse (port 5555)",
+                    style = MaterialTheme.typography.titleMedium,
+                    fontWeight = FontWeight.Bold
+                )
+                Text(
+                    text = adbSummary,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    OutlinedTextField(
+                        value = adbWidthInput,
+                        onValueChange = { raw -> adbWidthInput = raw.filter { it.isDigit() }.take(4) },
+                        modifier = Modifier.weight(1f),
+                        label = { Text("Width") },
+                        singleLine = true
+                    )
+                    OutlinedTextField(
+                        value = adbHeightInput,
+                        onValueChange = { raw -> adbHeightInput = raw.filter { it.isDigit() }.take(4) },
+                        modifier = Modifier.weight(1f),
+                        label = { Text("Height") },
+                        singleLine = true
+                    )
+                    OutlinedButton(
+                        onClick = {
+                            val w = adbWidthInput.toIntOrNull() ?: AdbMouseClient.DEFAULT_SCREEN_WIDTH
+                            val h = adbHeightInput.toIntOrNull() ?: AdbMouseClient.DEFAULT_SCREEN_HEIGHT
+                            AdbMouseManager.saveScreenSize(context, w, h)
+                            adbWidthInput = w.coerceIn(320, 7680).toString()
+                            adbHeightInput = h.coerceIn(240, 4320).toString()
+                            Toast.makeText(context, "Saved mouse bounds ${adbWidthInput}×${adbHeightInput}", Toast.LENGTH_SHORT).show()
+                        }
+                    ) {
+                        Text("Apply")
+                    }
+                }
+
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    OutlinedButton(
+                        onClick = {
+                            adbWidthInput = "1920"
+                            adbHeightInput = "1080"
+                            AdbMouseManager.saveScreenSize(context, 1920, 1080)
+                        },
+                        modifier = Modifier.weight(1f)
+                    ) {
+                        Text("1080p")
+                    }
+                    OutlinedButton(
+                        onClick = {
+                            adbWidthInput = "3840"
+                            adbHeightInput = "2160"
+                            AdbMouseManager.saveScreenSize(context, 3840, 2160)
+                        },
+                        modifier = Modifier.weight(1f)
+                    ) {
+                        Text("4K")
+                    }
+                    Button(
+                        onClick = {
+                            if (adbState is AdbMouseState.Connected) {
+                                scope.launch { adbMouse?.disconnect() }
+                            } else {
+                                runAdbAction("ADB Connect") { it.connect() }
+                            }
+                        },
+                        modifier = Modifier.weight(1.3f)
+                    ) {
+                        Text(if (adbState is AdbMouseState.Connected) "Disconnect" else "Connect :5555")
                     }
                 }
             }
@@ -1098,5 +1315,349 @@ private fun LabeledCircularButton(
             fontSize = 10.sp,
             maxLines = 1
         )
+    }
+}
+
+@Composable
+private fun MouseTrackpadPage(
+    adbState: AdbMouseState,
+    host: String,
+    cursorPos: Pair<Int, Int>,
+    screenSize: Pair<Int, Int>,
+    pointerSpeed: Float,
+    onConnectClick: () -> Unit,
+    onMoveDelta: (Float, Float) -> Unit,
+    onLeftClick: () -> Unit,
+    onRightClickBack: () -> Unit,
+    onScroll: (scrollDown: Boolean) -> Unit,
+    onPointerSpeedChange: (Float) -> Unit,
+    onOpenFullCursorApp: () -> Unit
+) {
+    val dotColor = when (adbState) {
+        is AdbMouseState.Connected -> StatusGreen
+        is AdbMouseState.AwaitingAuthorization,
+        is AdbMouseState.Connecting -> StatusAmber
+        is AdbMouseState.Error,
+        is AdbMouseState.Disconnected -> StatusRed
+    }
+    val statusText = when (adbState) {
+        is AdbMouseState.Connected -> "Connected to ${adbState.host}:${adbState.port}"
+        is AdbMouseState.AwaitingAuthorization -> "Awaiting TV Authorization"
+        is AdbMouseState.Connecting -> "Connecting $host:5555…"
+        is AdbMouseState.Error -> "ADB error — tap to retry"
+        is AdbMouseState.Disconnected -> "Tap to connect $host:5555"
+    }
+
+    Column(
+        modifier = Modifier
+            .fillMaxSize()
+            .padding(horizontal = 2.dp),
+        verticalArrangement = Arrangement.spacedBy(6.dp)
+    ) {
+        // Header: ADB connection status (left) + Open Full Cursor App button (right)
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(6.dp)
+        ) {
+            Surface(
+                onClick = onConnectClick,
+                modifier = Modifier.weight(1f),
+                shape = RoundedCornerShape(10.dp),
+                color = RemoteButtonBg.copy(alpha = 0.85f),
+                border = BorderStroke(1.dp, Color.White.copy(alpha = 0.08f))
+            ) {
+                Row(
+                    modifier = Modifier.padding(horizontal = 9.dp, vertical = 6.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .size(8.dp)
+                            .clip(CircleShape)
+                            .background(dotColor)
+                    )
+                    Text(
+                        text = statusText,
+                        color = RemoteTextPrimary,
+                        fontSize = 11.sp,
+                        fontWeight = FontWeight.Medium,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
+            }
+
+            Surface(
+                onClick = onOpenFullCursorApp,
+                shape = RoundedCornerShape(10.dp),
+                color = RemoteButtonElevated,
+                border = BorderStroke(1.dp, RemoteAccent.copy(alpha = 0.7f))
+            ) {
+                Text(
+                    text = "Open Full Cursor App",
+                    modifier = Modifier.padding(horizontal = 9.dp, vertical = 6.dp),
+                    color = RemoteAccent,
+                    fontSize = 10.sp,
+                    fontWeight = FontWeight.SemiBold,
+                    maxLines = 1
+                )
+            }
+        }
+
+        // Dedicated Left Click & Right Click (Back) buttons
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .height(38.dp),
+            horizontalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            Surface(
+                onClick = onLeftClick,
+                modifier = Modifier
+                    .weight(1f)
+                    .fillMaxHeight(),
+                shape = RoundedCornerShape(12.dp),
+                color = RemoteButtonBg,
+                border = BorderStroke(1.dp, Color.White.copy(alpha = 0.1f))
+            ) {
+                Box(contentAlignment = Alignment.Center) {
+                    Text(
+                        text = "Left Click",
+                        color = RemoteTextPrimary,
+                        fontSize = 12.sp,
+                        fontWeight = FontWeight.SemiBold
+                    )
+                }
+            }
+            Surface(
+                onClick = onRightClickBack,
+                modifier = Modifier
+                    .weight(1f)
+                    .fillMaxHeight(),
+                shape = RoundedCornerShape(12.dp),
+                color = RemoteButtonBg,
+                border = BorderStroke(1.dp, Color.White.copy(alpha = 0.1f))
+            ) {
+                Box(contentAlignment = Alignment.Center) {
+                    Text(
+                        text = "Right Click (Back)",
+                        color = RemoteTextPrimary,
+                        fontSize = 12.sp,
+                        fontWeight = FontWeight.SemiBold
+                    )
+                }
+            }
+        }
+
+        // Main touch-tracking pad + vertical Scroll strip on the right edge
+        Row(
+            modifier = Modifier
+                .weight(1f)
+                .fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            // Large dark touch-tracking pad
+            Box(
+                modifier = Modifier
+                    .weight(1f)
+                    .fillMaxHeight()
+                    .clip(RoundedCornerShape(16.dp))
+                    .background(Color(0xFF101513))
+                    .border(
+                        1.dp,
+                        if (adbState is AdbMouseState.Connected) RemoteAccent.copy(alpha = 0.32f)
+                        else Color.White.copy(alpha = 0.1f),
+                        RoundedCornerShape(16.dp)
+                    )
+                    .pointerInput(pointerSpeed) {
+                        awaitEachGesture {
+                            val firstDown = awaitFirstDown(requireUnconsumed = false)
+                            firstDown.consume()
+                            val downTime = System.currentTimeMillis()
+                            var maxPointers = 1
+                            var totalDistance = 0f
+
+                            while (true) {
+                                val event = awaitPointerEvent()
+                                val activeChanges = event.changes.filter { it.pressed }
+                                if (event.changes.size > maxPointers) {
+                                    maxPointers = event.changes.size
+                                }
+                                if (activeChanges.isEmpty()) {
+                                    break
+                                }
+                                if (activeChanges.size == 1 && maxPointers == 1) {
+                                    val delta = activeChanges.first().positionChange()
+                                    if (delta != Offset.Zero) {
+                                        totalDistance += hypot(delta.x, delta.y)
+                                        onMoveDelta(delta.x, delta.y)
+                                        activeChanges.first().consume()
+                                    }
+                                } else {
+                                    activeChanges.forEach { change ->
+                                        val delta = change.positionChange()
+                                        totalDistance += hypot(delta.x, delta.y)
+                                        change.consume()
+                                    }
+                                }
+                            }
+
+                            val elapsed = System.currentTimeMillis() - downTime
+                            when {
+                                maxPointers >= 2 && totalDistance < 48f && elapsed < 450L -> {
+                                    onRightClickBack()
+                                }
+                                maxPointers == 1 && totalDistance < 18f && elapsed < 350L -> {
+                                    onLeftClick()
+                                }
+                            }
+                        }
+                    }
+            ) {
+                // Live proportional crosshair indicator of tracked TV coordinates
+                Canvas(modifier = Modifier.fillMaxSize()) {
+                    val w = screenSize.first.coerceAtLeast(1).toFloat()
+                    val h = screenSize.second.coerceAtLeast(1).toFloat()
+                    val cx = (cursorPos.first / w).coerceIn(0f, 1f) * size.width
+                    val cy = (cursorPos.second / h).coerceIn(0f, 1f) * size.height
+
+                    // Subtle center guide crosshair
+                    drawLine(
+                        color = Color.White.copy(alpha = 0.04f),
+                        start = Offset(size.width / 2f, 0f),
+                        end = Offset(size.width / 2f, size.height),
+                        strokeWidth = 1f
+                    )
+                    drawLine(
+                        color = Color.White.copy(alpha = 0.04f),
+                        start = Offset(0f, size.height / 2f),
+                        end = Offset(size.width, size.height / 2f),
+                        strokeWidth = 1f
+                    )
+
+                    // Tracked cursor ring + center dot
+                    drawCircle(
+                        color = RemoteAccent.copy(alpha = 0.25f),
+                        radius = 16f,
+                        center = Offset(cx, cy)
+                    )
+                    drawCircle(
+                        color = RemoteAccent,
+                        radius = 5.5f,
+                        center = Offset(cx, cy)
+                    )
+                }
+
+                Text(
+                    text = "${cursorPos.first}, ${cursorPos.second} • Tap: Click • 2-Finger: Back",
+                    color = RemoteTextMuted.copy(alpha = 0.72f),
+                    fontSize = 10.sp,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier
+                        .align(Alignment.BottomStart)
+                        .padding(horizontal = 10.dp, vertical = 6.dp)
+                )
+            }
+
+            // Dedicated vertical Scroll strip on the right edge
+            Box(
+                modifier = Modifier
+                    .width(46.dp)
+                    .fillMaxHeight()
+                    .clip(RoundedCornerShape(14.dp))
+                    .background(Color(0xFF1A221F))
+                    .border(1.dp, Color.White.copy(alpha = 0.1f), RoundedCornerShape(14.dp))
+                    .pointerInput(Unit) {
+                        awaitEachGesture {
+                            val down = awaitFirstDown(requireUnconsumed = false)
+                            down.consume()
+                            var accumY = 0f
+                            var triggeredDragScroll = false
+
+                            while (true) {
+                                val event = awaitPointerEvent()
+                                val change = event.changes.firstOrNull { it.pressed } ?: break
+                                val dy = change.positionChange().y
+                                change.consume()
+                                accumY += dy
+                                if (abs(accumY) >= 52f) {
+                                    onScroll(accumY > 0f)
+                                    accumY = 0f
+                                    triggeredDragScroll = true
+                                }
+                            }
+
+                            if (!triggeredDragScroll) {
+                                val tappedLowerHalf = down.position.y >= size.height / 2f
+                                onScroll(tappedLowerHalf)
+                            }
+                        }
+                    }
+            ) {
+                Column(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .padding(vertical = 8.dp),
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    verticalArrangement = Arrangement.SpaceBetween
+                ) {
+                    Text(
+                        text = "▲",
+                        color = RemoteTextPrimary,
+                        fontSize = 13.sp,
+                        fontWeight = FontWeight.Bold
+                    )
+                    Text(
+                        text = "SCR",
+                        color = RemoteTextMuted,
+                        fontSize = 9.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        letterSpacing = 0.8.sp
+                    )
+                    Text(
+                        text = "▼",
+                        color = RemoteTextPrimary,
+                        fontSize = 13.sp,
+                        fontWeight = FontWeight.Bold
+                    )
+                }
+            }
+        }
+
+        // Pointer Speed slider
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .height(30.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            Text(
+                text = "Speed",
+                color = RemoteTextMuted,
+                fontSize = 11.sp,
+                fontWeight = FontWeight.Medium
+            )
+            Slider(
+                value = pointerSpeed,
+                onValueChange = onPointerSpeedChange,
+                valueRange = 0.5f..4.0f,
+                modifier = Modifier.weight(1f),
+                colors = SliderDefaults.colors(
+                    thumbColor = RemoteAccent,
+                    activeTrackColor = RemoteAccent,
+                    inactiveTrackColor = RemoteButtonElevated
+                )
+            )
+            Text(
+                text = String.format(Locale.UK, "%.1fx", pointerSpeed),
+                color = RemoteAccent,
+                fontSize = 11.sp,
+                fontWeight = FontWeight.SemiBold
+            )
+        }
     }
 }

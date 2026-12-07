@@ -57,6 +57,7 @@ import androidx.compose.ui.unit.sp
 import androidx.core.content.ContextCompat
 import com.example.aibutlerbrian.androidtv.AndroidTvKey
 import com.example.aibutlerbrian.androidtv.AndroidTvState
+import com.example.aibutlerbrian.cinema.CinemaModeCard
 import kotlinx.coroutines.launch
 import java.time.LocalDate
 
@@ -216,10 +217,15 @@ internal fun EntertainmentScreen(
 ) {
     SubScreenScaffold(
         title = "Entertainment",
-        subtitle = "TV, streaming, music, watchlist & lighting",
+        subtitle = "Cinema Mode, TV, streaming, music & lighting",
         onBack = onBack,
         modifier = modifier
     ) {
+        item {
+            CinemaModeCard(
+                onOpenStreaming = onOpenStreaming
+            )
+        }
         item {
             OptionCard(
                 badge = "📺",

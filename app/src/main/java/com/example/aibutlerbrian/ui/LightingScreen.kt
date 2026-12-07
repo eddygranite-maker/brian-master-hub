@@ -54,6 +54,7 @@ import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.example.aibutlerbrian.cinema.CinemaModeCard
 import com.example.aibutlerbrian.lepro.LeproApiException
 import com.example.aibutlerbrian.lepro.LeproCloudClient
 import com.example.aibutlerbrian.lepro.LeproCredentials
@@ -111,6 +112,7 @@ private fun formatLeproError(prefix: String, error: Throwable): String {
 @Composable
 internal fun LightingScreen(
     onBack: () -> Unit,
+    onOpenStreaming: () -> Unit = {},
     modifier: Modifier = Modifier
 ) {
     val context = LocalContext.current
@@ -697,6 +699,17 @@ internal fun LightingScreen(
             contentPadding = PaddingValues(bottom = 28.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp)
         ) {
+            item(key = "cinema_mode_card") {
+                CinemaModeCard(
+                    onOpenStreaming = onOpenStreaming,
+                    onLightsChanged = {
+                        if (anyConfigured) {
+                            refreshAll(tuyaCredentials, leproCredentials)
+                        }
+                    }
+                )
+            }
+
             if (!anyConfigured) {
                 item(key = "setup_card") {
                     Card(

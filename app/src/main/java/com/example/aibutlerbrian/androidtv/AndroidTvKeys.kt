@@ -46,6 +46,7 @@ enum class AndroidTvKey(val wire: RemoteKeyCode) {
 
     // Media transport.
     MediaPlayPause(RemoteKeyCode.MEDIA_PLAY_PAUSE),
+    MediaPause(RemoteKeyCode.MEDIA_PAUSE),
     MediaStop(RemoteKeyCode.MEDIA_STOP),
     MediaNext(RemoteKeyCode.MEDIA_NEXT),
     MediaPrevious(RemoteKeyCode.MEDIA_PREVIOUS),
