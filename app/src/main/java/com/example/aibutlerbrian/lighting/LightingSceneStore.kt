@@ -568,15 +568,17 @@ object LightingSceneStore {
     }
 
     /**
-     * Triggers a Tuya IR Spotlight preset button:
-     * 1. Fires the mapped Tuya Tap-to-Run Scene ID (preferred).
-     * 2. Falls back to Tuya IR device command if no Tap-to-Run Scene ID is mapped yet.
-     * 3. Always saves the new active colour + Scene ID locally as the spotlights' shadow state.
+     * Triggers a Tuya IR Spotlight preset button strictly via Tuya Tap-to-Run Scenes
+     * (`POST /v1.0/homes/{home_id}/scenes/{scene_id}/trigger`):
+     * 1. Fires the mapped Tuya Tap-to-Run Scene ID if saved.
+     * 2. Otherwise auto-matches a synced Tap-to-Run scene from Tuya Cloud and saves the mapping.
+     * 3. Always saves the new active colour + Scene ID locally as the spotlights' shadow state
+     *    for Snapshot Current Lights (never calls raw `/v2.0/infrareds/.../command`).
      */
     suspend fun triggerSpotlightPreset(
         context: Context,
         preset: SpotlightPreset,
-        fallbackIrSpotDevice: TuyaDevice? = null,
+        preloadedScenes: List<TuyaScene>? = null,
     ): Result<String> {
         ensureLoaded(context)
         val appContext = context.applicationContext
@@ -599,50 +601,23 @@ object LightingSceneStore {
                     usedHomeId = mapping.tuyaHomeId
                     usedSceneId = mapping.tuyaSceneId
                     usedSceneName = mapping.tuyaSceneName.ifBlank { preset.label }
-                    message = "Spotlights → ${preset.label} (Tuya Scene: $usedSceneName)."
+                    message = "Spotlights → ${preset.label} (Tap-to-Run: $usedSceneName)."
                 } else {
-                    // Try discovering a matching Tap-to-Run scene on the fly if none mapped yet
-                    val discovered = try {
-                        tuyaClient.getUserScenes(tuyaCreds)
-                    } catch (e: CancellationException) {
-                        throw e
-                    } catch (_: Exception) {
-                        emptyList()
-                    }
+                    val discovered = preloadedScenes?.takeIf { it.isNotEmpty() }
+                        ?: tuyaClient.getUserScenes(tuyaCreds)
                     val autoScene = findBestTuyaSceneForPreset(preset, discovered)
-                    if (autoScene != null) {
-                        saveSpotlightMapping(appContext, preset, autoScene.homeId, autoScene.id, autoScene.name)
-                        tuyaClient.triggerScene(tuyaCreds, autoScene.homeId, autoScene.id)
-                        usedHomeId = autoScene.homeId
-                        usedSceneId = autoScene.id
-                        usedSceneName = autoScene.name
-                        message = "Spotlights → ${preset.label} (auto-matched Tuya Scene: ${autoScene.name})."
-                    } else if (fallbackIrSpotDevice != null && fallbackIrSpotDevice.usesInfraredApi) {
-                        if (preset == SpotlightPreset.OFF) {
-                            tuyaClient.toggleDevicePower(tuyaCreds, fallbackIrSpotDevice, turnOn = false)
-                        } else {
-                            tuyaClient.setDeviceColor(
-                                credentials = tuyaCreds,
-                                device = fallbackIrSpotDevice,
-                                hue = when (preset) {
-                                    SpotlightPreset.RED -> 0
-                                    SpotlightPreset.BLUE -> 240
-                                    SpotlightPreset.GREEN -> 120
-                                    else -> 38
-                                },
-                                colorName = preset.irColorName ?: "white",
-                                turnOn = true,
+                        ?: return@withContext Result.failure(
+                            IllegalStateException(
+                                "No Tuya Tap-to-Run Scene mapped for Spotlights '${preset.label}'. " +
+                                    "Tap 'Sync Tuya Scenes' in Lighting Setup to fetch and map your scenes."
                             )
-                        }
-                        usedHomeId = ""
-                        usedSceneId = ""
-                        usedSceneName = ""
-                        message = "Spotlights → ${preset.label} via IR (${fallbackIrSpotDevice.name}). Map a Tuya Scene ID below for Tap-to-Run."
-                    } else {
-                        return@withContext Result.failure(
-                            IllegalStateException("No Tuya Tap-to-Run Scene ID mapped for Spotlights '${preset.label}'. Map it in Tuya Scene ID Mapping below.")
                         )
-                    }
+                    saveSpotlightMapping(appContext, preset, autoScene.homeId, autoScene.id, autoScene.name)
+                    tuyaClient.triggerScene(tuyaCreds, autoScene.homeId, autoScene.id)
+                    usedHomeId = autoScene.homeId
+                    usedSceneId = autoScene.id
+                    usedSceneName = autoScene.name
+                    message = "Spotlights → ${preset.label} (Tap-to-Run: ${autoScene.name})."
                 }
 
                 val shadow = SpotlightShadowState(

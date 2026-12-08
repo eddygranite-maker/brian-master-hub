@@ -1265,6 +1265,9 @@ class TuyaCloudClient(
 
     /**
      * Discovers Tuya Tap-to-Run scenes / automations across the user's Tuya homes.
+     * Queries `GET /v1.0/homes/{home_id}/scenes` first and falls back to
+     * `GET /v2.0/cloud/scene/rule?space_id={home_id}&type=tap_to_run` if v1.0
+     * returns empty or is not enabled on the Tuya Cloud project.
      */
     suspend fun getUserScenes(credentials: TuyaCredentials): List<TuyaScene> {
         requireCredentials(credentials, requireUid = true)
@@ -1287,52 +1290,167 @@ class TuyaCloudClient(
         }
         if (homeIds.isEmpty()) return emptyList()
 
-        return coroutineScope {
+        val perHomeResults: List<Pair<List<TuyaScene>, Exception?>> = coroutineScope {
             homeIds.map { homeId ->
-                async<List<TuyaScene>> {
-                    try {
+                async<Pair<List<TuyaScene>, Exception?>> {
+                    var lastError: Exception? = null
+
+                    // 1. Standard Smart Home Scene endpoint: GET /v1.0/homes/{home_id}/scenes
+                    val v1Scenes = try {
                         val root = executeAuthorizedRequest(
                             method = "GET",
                             path = "/v1.0/homes/$homeId/scenes",
                             credentials = credentials
                         )
-                        val arr = extractArray(root.opt("result"), "list", "scenes")
-                        buildList {
-                            for (idx in 0 until arr.length()) {
-                                val item = arr.optJSONObject(idx) ?: continue
-                                val sceneId = item.optString("scene_id")
-                                    .ifBlank { item.optString("id") }
-                                    .trim()
-                                val name = item.optString("name").trim()
-                                if (sceneId.isNotEmpty() && name.isNotEmpty()) {
-                                    add(TuyaScene(id = sceneId, homeId = homeId, name = name))
-                                }
-                            }
-                        }
+                        parseTuyaScenes(root.opt("result"), homeId)
                     } catch (e: CancellationException) {
                         throw e
-                    } catch (_: Exception) {
-                        emptyList<TuyaScene>()
+                    } catch (e: Exception) {
+                        lastError = e
+                        emptyList()
                     }
+                    if (v1Scenes.isNotEmpty()) {
+                        return@async v1Scenes to null
+                    }
+
+                    // 2. Fallback to Cloud Scene Linkage v2.0: GET /v2.0/cloud/scene/rule
+                    val v2TapToRun = try {
+                        val root = executeAuthorizedRequest(
+                            method = "GET",
+                            path = "/v2.0/cloud/scene/rule",
+                            queryParams = mapOf(
+                                "space_id" to homeId,
+                                "type" to "tap_to_run",
+                            ),
+                            credentials = credentials
+                        )
+                        parseTuyaScenes(root.opt("result"), homeId)
+                    } catch (e: CancellationException) {
+                        throw e
+                    } catch (e: Exception) {
+                        if (lastError == null) lastError = e
+                        emptyList()
+                    }
+                    if (v2TapToRun.isNotEmpty()) {
+                        return@async v2TapToRun to null
+                    }
+
+                    val v2All = try {
+                        val root = executeAuthorizedRequest(
+                            method = "GET",
+                            path = "/v2.0/cloud/scene/rule",
+                            queryParams = mapOf("space_id" to homeId),
+                            credentials = credentials
+                        )
+                        parseTuyaScenes(root.opt("result"), homeId)
+                    } catch (e: CancellationException) {
+                        throw e
+                    } catch (e: Exception) {
+                        if (lastError == null) lastError = e
+                        emptyList()
+                    }
+                    if (v2All.isNotEmpty()) {
+                        return@async v2All to null
+                    }
+
+                    emptyList<TuyaScene>() to lastError
                 }
-            }.awaitAll().flatten()
+            }.awaitAll()
+        }
+
+        val combined = linkedMapOf<String, TuyaScene>()
+        perHomeResults.forEach { (list, _) ->
+            list.forEach { scene ->
+                combined.putIfAbsent(scene.id, scene)
+            }
+        }
+        if (combined.isEmpty()) {
+            val firstError = perHomeResults.firstNotNullOfOrNull { it.second }
+            if (firstError != null) {
+                throw firstError
+            }
+        }
+        return combined.values.toList()
+    }
+
+    private fun parseTuyaScenes(resultNode: Any?, homeId: String): List<TuyaScene> {
+        val arr = extractArray(resultNode, "list", "scenes", "rules")
+        return buildList {
+            for (idx in 0 until arr.length()) {
+                val item = arr.optJSONObject(idx) ?: continue
+                val sceneId = item.optString("scene_id")
+                    .ifBlank { item.optString("rule_id") }
+                    .ifBlank { item.optString("id") }
+                    .trim()
+                val name = item.optString("name").trim()
+                val itemHomeId = item.optString("home_id")
+                    .ifBlank { item.optString("space_id") }
+                    .trim()
+                    .ifBlank { homeId }
+                if (sceneId.isNotEmpty() && name.isNotEmpty()) {
+                    add(TuyaScene(id = sceneId, homeId = itemHomeId, name = name))
+                }
+            }
         }
     }
 
+    /**
+     * Triggers a Tuya Tap-to-Run scene via `POST /v1.0/homes/{home_id}/scenes/{scene_id}/trigger`
+     * (with fallback to `POST /v2.0/cloud/scene/rule/{scene_id}/actions/trigger` if needed).
+     */
     suspend fun triggerScene(
         credentials: TuyaCredentials,
         homeId: String,
         sceneId: String
     ): Boolean {
         requireCredentials(credentials, requireUid = false)
-        val path = "/v1.0/homes/$homeId/scenes/$sceneId/trigger"
+        val cleanHomeId = homeId.trim()
+        val cleanSceneId = sceneId.trim()
+        if (cleanSceneId.isEmpty()) {
+            throw IllegalArgumentException("Tuya Scene ID is required.")
+        }
+
+        if (cleanHomeId.isNotEmpty()) {
+            val v1Path = "/v1.0/homes/$cleanHomeId/scenes/$cleanSceneId/trigger"
+            try {
+                val root = executeAuthorizedRequest(
+                    method = "POST",
+                    path = v1Path,
+                    body = "{}",
+                    credentials = credentials
+                )
+                verifyCommandResult(root, v1Path)
+                return true
+            } catch (e: CancellationException) {
+                throw e
+            } catch (v1Error: TuyaApiException) {
+                // Fall back to v2.0 scene rule trigger if the project uses Cloud Scene Linkage v2.0
+                val v2Path = "/v2.0/cloud/scene/rule/$cleanSceneId/actions/trigger"
+                try {
+                    val root = executeAuthorizedRequest(
+                        method = "POST",
+                        path = v2Path,
+                        body = "{}",
+                        credentials = credentials
+                    )
+                    verifyCommandResult(root, v2Path)
+                    return true
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (_: Exception) {
+                    throw v1Error
+                }
+            }
+        }
+
+        val v2Path = "/v2.0/cloud/scene/rule/$cleanSceneId/actions/trigger"
         val root = executeAuthorizedRequest(
             method = "POST",
-            path = path,
+            path = v2Path,
             body = "{}",
             credentials = credentials
         )
-        verifyCommandResult(root, path)
+        verifyCommandResult(root, v2Path)
         return true
     }
 

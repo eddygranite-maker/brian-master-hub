@@ -154,12 +154,6 @@ internal fun LightingSetupScreen(
     val smartTuyaBulbs = remember(tuyaBulbs) {
         tuyaBulbs.filter { !it.usesInfraredApi && !it.isIrLightDevice }
     }
-    val irSpotDevice = remember(tuyaBulbs) {
-        tuyaBulbs.firstOrNull {
-            (it.usesInfraredApi || it.isIrLightDevice) &&
-                it.name.lowercase(Locale.UK).contains("spot")
-        }
-    }
 
     val filteredTuyaBulbs = remember(smartTuyaBulbs, tuyaRoomAssignments, roomFilterKey) {
         val roomFilter = LightingRoom.fromKey(roomFilterKey)
@@ -309,12 +303,15 @@ internal fun LightingSetupScreen(
                 val res = LightingSceneStore.triggerSpotlightPreset(
                     context = context,
                     preset = preset,
-                    fallbackIrSpotDevice = irSpotDevice,
+                    preloadedScenes = discoveredTuyaScenes,
                 )
                 res.onSuccess { msg ->
                     statusBanner = msg
                 }.onFailure { err ->
-                    inlineError = err.message ?: "Could not trigger spotlight preset."
+                    inlineError = err.message ?: "Could not trigger spotlight Tap-to-Run scene."
+                    if (spotlightMappings[preset.key]?.isMapped != true) {
+                        editingMappingPreset = preset
+                    }
                 }
             } finally {
                 busySpotlightPresetKey = null
@@ -719,13 +716,17 @@ internal fun LightingSetupScreen(
             contentPadding = PaddingValues(bottom = 28.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp),
         ) {
-            // 1. Tuya IR Spotlight Controls (Shadow State)
+            // 1. Tuya IR Spotlight Controls (Tap-to-Run Scenes + Shadow State)
             item(key = "spotlight_shadow_card") {
                 SpotlightShadowControlCard(
                     shadowState = spotlightShadow,
                     mappings = spotlightMappings,
+                    discoveredSceneCount = discoveredTuyaScenes.size,
+                    isSyncingScenes = isSyncingTuyaScenes,
                     busyPresetKey = busySpotlightPresetKey,
                     onPressPreset = ::triggerSpotlightPreset,
+                    onSyncScenes = { syncTuyaTapToRunScenes(overwriteExisting = false) },
+                    onEditPreset = { editingMappingPreset = it },
                 )
             }
 
@@ -1037,6 +1038,8 @@ internal fun LightingSetupScreen(
             preset = preset,
             currentMapping = spotlightMappings[preset.key],
             discoveredScenes = discoveredTuyaScenes,
+            isSyncingScenes = isSyncingTuyaScenes,
+            onSyncScenes = { syncTuyaTapToRunScenes(overwriteExisting = false) },
             onDismiss = { editingMappingPreset = null },
             onSave = { homeId, sceneId, sceneName ->
                 LightingSceneStore.saveSpotlightMapping(context, preset, homeId, sceneId, sceneName)
@@ -1113,9 +1116,15 @@ internal fun LightingSetupScreen(
 private fun SpotlightShadowControlCard(
     shadowState: SpotlightShadowState,
     mappings: Map<String, SpotlightSceneMapping>,
+    discoveredSceneCount: Int,
+    isSyncingScenes: Boolean,
     busyPresetKey: String?,
     onPressPreset: (SpotlightPreset) -> Unit,
+    onSyncScenes: () -> Unit,
+    onEditPreset: (SpotlightPreset) -> Unit,
 ) {
+    var showInlineMapping by rememberSaveable { mutableStateOf(false) }
+    val mappedCount = SpotlightPreset.entries.count { mappings[it.key]?.isMapped == true }
     val activeSwatchColor = SpotlightPreset.fromKey(shadowState.activeColorKey)
         ?.let { Color(it.swatchHex) }
         ?: BulbOnGold
@@ -1164,7 +1173,7 @@ private fun SpotlightShadowControlCard(
                 )
             }
 
-            // Discrete colour buttons (Red, Blue, Green, Warm White, Off)
+            // Discrete colour buttons (Red, Blue, Green, Warm White, Off) via Tuya Tap-to-Run Scenes
             val rows = listOf(
                 listOf(SpotlightPreset.RED, SpotlightPreset.BLUE, SpotlightPreset.GREEN),
                 listOf(SpotlightPreset.WARM_WHITE, SpotlightPreset.OFF),
@@ -1224,6 +1233,98 @@ private fun SpotlightShadowControlCard(
                                     overflow = TextOverflow.Ellipsis,
                                 )
                             }
+                        }
+                    }
+                }
+            }
+
+            HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+
+            // Sync Tuya Tap-to-Run Scenes + quick mapping toggle
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                OutlinedButton(
+                    onClick = onSyncScenes,
+                    enabled = !isSyncingScenes,
+                    modifier = Modifier.weight(1.25f),
+                    shape = RoundedCornerShape(10.dp),
+                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 8.dp),
+                ) {
+                    if (isSyncingScenes) {
+                        CircularProgressIndicator(modifier = Modifier.size(14.dp), strokeWidth = 2.dp)
+                        Spacer(modifier = Modifier.width(6.dp))
+                        Text("Syncing…", fontSize = 11.sp, fontWeight = FontWeight.SemiBold)
+                    } else {
+                        Text(
+                            text = if (discoveredSceneCount > 0) {
+                                "Sync Tuya Scenes ($discoveredSceneCount)"
+                            } else {
+                                "Sync Tuya Scenes"
+                            },
+                            fontSize = 11.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                    }
+                }
+                TextButton(
+                    onClick = { showInlineMapping = !showInlineMapping },
+                    contentPadding = PaddingValues(horizontal = 8.dp, vertical = 6.dp),
+                ) {
+                    Text(
+                        text = if (showInlineMapping) "Hide Map" else "Map ($mappedCount/5)",
+                        fontSize = 11.sp,
+                        fontWeight = FontWeight.SemiBold,
+                    )
+                }
+            }
+
+            if (showInlineMapping) {
+                Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                    SpotlightPreset.entries.forEach { preset ->
+                        val mapping = mappings[preset.key]
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clip(RoundedCornerShape(8.dp))
+                                .clickable { onEditPreset(preset) }
+                                .padding(horizontal = 6.dp, vertical = 5.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        ) {
+                            Box(
+                                modifier = Modifier
+                                    .size(10.dp)
+                                    .clip(CircleShape)
+                                    .background(Color(preset.swatchHex)),
+                            )
+                            Text(
+                                text = preset.label,
+                                style = MaterialTheme.typography.labelMedium,
+                                fontWeight = FontWeight.SemiBold,
+                            )
+                            Text(
+                                text = if (mapping != null && mapping.isMapped) {
+                                    mapping.tuyaSceneName.ifBlank { mapping.tuyaSceneId }
+                                } else {
+                                    "Not mapped"
+                                },
+                                modifier = Modifier.weight(1f),
+                                style = MaterialTheme.typography.labelSmall,
+                                color = if (mapping?.isMapped == true) BulbOnGold else MaterialTheme.colorScheme.onSurfaceVariant,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                            Text(
+                                text = "Map ›",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.primary,
+                                fontWeight = FontWeight.SemiBold,
+                            )
                         }
                     }
                 }
@@ -1834,7 +1935,7 @@ private fun TuyaSpotlightMappingCard(
                     if (isSyncing) {
                         CircularProgressIndicator(modifier = Modifier.size(14.dp), strokeWidth = 2.dp)
                     } else {
-                        Text("Sync Scenes", fontSize = 11.sp, fontWeight = FontWeight.SemiBold)
+                        Text("Sync Tuya Scenes", fontSize = 11.sp, fontWeight = FontWeight.SemiBold)
                     }
                 }
             }
@@ -1891,6 +1992,8 @@ private fun SpotlightMappingEditorDialog(
     preset: SpotlightPreset,
     currentMapping: SpotlightSceneMapping?,
     discoveredScenes: List<TuyaScene>,
+    isSyncingScenes: Boolean,
+    onSyncScenes: () -> Unit,
     onDismiss: () -> Unit,
     onSave: (homeId: String, sceneId: String, sceneName: String) -> Unit,
 ) {
@@ -1908,7 +2011,22 @@ private fun SpotlightMappingEditorDialog(
                     .verticalScroll(rememberScrollState()),
                 verticalArrangement = Arrangement.spacedBy(10.dp),
             ) {
-                if (discoveredScenes.isNotEmpty()) {
+                if (discoveredScenes.isEmpty()) {
+                    OutlinedButton(
+                        onClick = onSyncScenes,
+                        enabled = !isSyncingScenes,
+                        modifier = Modifier.fillMaxWidth(),
+                        shape = RoundedCornerShape(10.dp),
+                    ) {
+                        if (isSyncingScenes) {
+                            CircularProgressIndicator(modifier = Modifier.size(14.dp), strokeWidth = 2.dp)
+                            Spacer(modifier = Modifier.width(8.dp))
+                            Text("Syncing Tuya Scenes…", fontSize = 12.sp)
+                        } else {
+                            Text("Sync Tuya Scenes", fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
+                        }
+                    }
+                } else {
                     Text(
                         text = "Pick a synced Tuya Tap-to-Run scene:",
                         style = MaterialTheme.typography.labelMedium,

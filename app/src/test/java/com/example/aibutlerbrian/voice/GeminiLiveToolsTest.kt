@@ -135,12 +135,53 @@ class GeminiLiveToolsTest {
         assertTrue(prompt.contains("set_bulb_color"))
         assertTrue(prompt.contains("set_spotlight_color"))
         assertTrue(prompt.contains("activate_lighting_scene"))
+        assertTrue(prompt.contains("tv_launch_app"))
+        assertTrue(prompt.contains("tv_control"))
+        assertTrue(prompt.contains("BBC iPlayer"))
+        assertTrue(prompt.contains("Paramount+"))
+        assertTrue(prompt.contains("Blaze"))
+    }
+
+    @Test
+    fun findMatchingTvApp_resolvesStreamingHubAppsAndAliases() {
+        assertEquals("Netflix", GeminiLiveTools.findMatchingTvApp("netflix")?.label)
+        assertEquals("BBC iPlayer", GeminiLiveTools.findMatchingTvApp("iplayer")?.label)
+        assertEquals("ITVX", GeminiLiveTools.findMatchingTvApp("ITV Hub")?.label)
+        assertEquals("Blaze", GeminiLiveTools.findMatchingTvApp("blaze")?.label)
+        assertEquals("Paramount+", GeminiLiveTools.findMatchingTvApp("Paramount Plus")?.label)
+        assertEquals("discovery+", GeminiLiveTools.findMatchingTvApp("discovery+")?.label)
+        assertEquals("YouTube", GeminiLiveTools.findMatchingTvApp("YouTube")?.label)
+        assertEquals("5", GeminiLiveTools.findMatchingTvApp("Channel 5")?.label)
+        assertEquals("Freeview", GeminiLiveTools.findMatchingTvApp("freeview")?.label)
+        assertTrue(GeminiLiveTools.findMatchingTvApp("freeview")?.phoneOnly == true)
+        assertNull(GeminiLiveTools.findMatchingTvApp("nonexistent_app_xyz"))
+    }
+
+    @Test
+    fun parseTvControlAction_normalizesAllSupportedActions() {
+        assertEquals("power", GeminiLiveTools.parseTvControlAction("power"))
+        assertEquals("volume_up", GeminiLiveTools.parseTvControlAction("volume_up"))
+        assertEquals("volume_down", GeminiLiveTools.parseTvControlAction("volume down"))
+        assertEquals("mute", GeminiLiveTools.parseTvControlAction("mute"))
+        assertEquals("play_pause", GeminiLiveTools.parseTvControlAction("play_pause"))
+        assertEquals("play_pause", GeminiLiveTools.parseTvControlAction("pause"))
+        assertEquals("home", GeminiLiveTools.parseTvControlAction("home"))
+        assertEquals("back", GeminiLiveTools.parseTvControlAction("back"))
+        assertEquals("up", GeminiLiveTools.parseTvControlAction("up"))
+        assertEquals("down", GeminiLiveTools.parseTvControlAction("down"))
+        assertEquals("left", GeminiLiveTools.parseTvControlAction("left"))
+        assertEquals("right", GeminiLiveTools.parseTvControlAction("right"))
+        assertEquals("select", GeminiLiveTools.parseTvControlAction("select"))
+        assertEquals("select", GeminiLiveTools.parseTvControlAction("ok"))
+        assertNull(GeminiLiveTools.parseTvControlAction("teleport"))
     }
 
     @Test
     fun statusLabelForTool_returnsUserFriendlyLabels() {
         assertEquals("Setting bulb colour…", GeminiLiveTools.statusLabelForTool(GeminiLiveTools.TOOL_SET_BULB_COLOR))
         assertEquals("Setting spotlight colour…", GeminiLiveTools.statusLabelForTool(GeminiLiveTools.TOOL_SET_SPOTLIGHT_COLOR))
+        assertEquals("Launching TV app…", GeminiLiveTools.statusLabelForTool(GeminiLiveTools.TOOL_TV_LAUNCH_APP))
+        assertEquals("Controlling TV…", GeminiLiveTools.statusLabelForTool(GeminiLiveTools.TOOL_TV_CONTROL))
         assertEquals("Controlling lights…", GeminiLiveTools.statusLabelForTool(GeminiLiveTools.TOOL_TOGGLE_LIGHTS))
         assertEquals("Saving Tuya Scene ID…", GeminiLiveTools.statusLabelForTool(GeminiLiveTools.TOOL_SAVE_TUYA_SCENE_ID))
         assertEquals("Capturing Lighting Snapshot…", GeminiLiveTools.statusLabelForTool(GeminiLiveTools.TOOL_TRIGGER_LIGHTING_SNAPSHOT))

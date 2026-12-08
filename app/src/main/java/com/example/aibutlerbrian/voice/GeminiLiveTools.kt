@@ -2,6 +2,8 @@ package com.example.aibutlerbrian.voice
 
 import android.content.Context
 import android.util.Log
+import com.example.aibutlerbrian.androidtv.AndroidTvKey
+import com.example.aibutlerbrian.androidtv.RemoteMessage
 import com.example.aibutlerbrian.home.GoogleHomeController
 import com.example.aibutlerbrian.home.HomeCommandResult
 import com.example.aibutlerbrian.lepro.LeproCloudClient
@@ -14,6 +16,8 @@ import com.example.aibutlerbrian.tuya.TuyaCloudClient
 import com.example.aibutlerbrian.tuya.TuyaDevice
 import com.example.aibutlerbrian.tuya.TuyaPrefs
 import com.example.aibutlerbrian.tuya.TuyaScene
+import com.example.aibutlerbrian.ui.TvRemoteManager
+import com.example.aibutlerbrian.ui.loadSelectedTvRoom
 import java.util.Locale
 import kotlin.math.abs
 import kotlin.math.max
@@ -79,10 +83,62 @@ object GeminiLiveTools {
     const val TOOL_SET_BULB_COLOR = "set_bulb_color"
     const val TOOL_SET_SPOTLIGHT_COLOR = "set_spotlight_color"
     const val TOOL_ACTIVATE_LIGHTING_SCENE = "activate_lighting_scene"
+    const val TOOL_TV_LAUNCH_APP = "tv_launch_app"
+    const val TOOL_TV_CONTROL = "tv_control"
     const val TOOL_TOGGLE_LIGHTS = "toggle_lights"
     const val TOOL_SAVE_TUYA_SCENE_ID = "save_tuya_scene_id"
     const val TOOL_TRIGGER_LIGHTING_SNAPSHOT = "trigger_lighting_snapshot"
     const val TOOL_CONTROL_HOME_DEVICE = "control_home_device"
+
+    internal data class TvAppEntry(
+        val label: String,
+        val deepLink: String?,
+        val aliases: List<String>,
+        val phoneOnly: Boolean = deepLink == null,
+    )
+
+    internal val SUPPORTED_TV_APPS: List<TvAppEntry> = listOf(
+        TvAppEntry("BBC iPlayer", RemoteMessage.AppLinkLaunchRequest.BBC_IPLAYER_DEEP_LINK, listOf("bbc iplayer", "iplayer", "bbc")),
+        TvAppEntry("ITVX", "https://www.itv.com", listOf("itvx", "itv hub", "itv")),
+        TvAppEntry("Channel 4", "https://www.channel4.com", listOf("channel 4", "channel four", "all 4", "all four", "4od")),
+        TvAppEntry("5", "https://www.channel5.com", listOf("5", "channel 5", "channel five", "my5", "my 5", "demand 5")),
+        TvAppEntry("Pluto TV", "https://pluto.tv", listOf("pluto tv", "pluto")),
+        TvAppEntry("Blaze", "https://blaze.tv", listOf("blaze", "blaze tv", "blaze uk")),
+        TvAppEntry("Plex", "https://app.plex.tv", listOf("plex")),
+        TvAppEntry("Rakuten TV", "https://www.rakuten.tv", listOf("rakuten tv", "rakuten")),
+        TvAppEntry("discovery+", RemoteMessage.AppLinkLaunchRequest.DISCOVERY_PLUS_DEEP_LINK, listOf("discovery+", "discovery plus", "discovery")),
+        TvAppEntry("DocPlay", "https://www.docplay.com", listOf("docplay", "doc play")),
+        TvAppEntry("Paramount+", "https://www.paramountplus.com", listOf("paramount+", "paramount plus", "paramount")),
+        TvAppEntry("Prime Video", RemoteMessage.AppLinkLaunchRequest.PRIME_VIDEO_DEEP_LINK, listOf("prime video", "amazon prime video", "amazon prime", "prime")),
+        TvAppEntry("Netflix", RemoteMessage.AppLinkLaunchRequest.NETFLIX_DEEP_LINK, listOf("netflix")),
+        TvAppEntry("Disney+", RemoteMessage.AppLinkLaunchRequest.DISNEY_PLUS_DEEP_LINK, listOf("disney+", "disney plus", "disney")),
+        TvAppEntry("YouTube", RemoteMessage.AppLinkLaunchRequest.YOUTUBE_DEEP_LINK, listOf("youtube", "yt")),
+        TvAppEntry("YouTube Music", "https://music.youtube.com", listOf("youtube music", "yt music")),
+        TvAppEntry("Google TV", "https://tv.google.com", listOf("google tv", "google play movies")),
+        TvAppEntry("Tubi", "https://tubitv.com", listOf("tubi", "tubi tv")),
+        TvAppEntry("Red Bull TV", "https://www.redbull.com/tv", listOf("red bull tv", "red bull")),
+        TvAppEntry("Freeview", null, listOf("freeview", "freeview play"), phoneOnly = true),
+        TvAppEntry("IMDb", null, listOf("imdb"), phoneOnly = true),
+        TvAppEntry("Documentaries", null, listOf("documentaries", "documentary", "curiosity stream", "curiositystream"), phoneOnly = true),
+    )
+
+    internal val TV_LAUNCHABLE_APP_NAMES: List<String> =
+        SUPPORTED_TV_APPS.filterNot { it.phoneOnly }.map { it.label }
+
+    internal val TV_CONTROL_ACTIONS = listOf(
+        "power",
+        "volume_up",
+        "volume_down",
+        "mute",
+        "play_pause",
+        "home",
+        "back",
+        "up",
+        "down",
+        "left",
+        "right",
+        "select",
+    )
 
     private val DEFAULT_SPOTLIGHT_COLORS = listOf(
         "red", "blue", "green", "warm white", "purple", "orange", "pink", "fade", "on", "off",
@@ -246,11 +302,14 @@ object GeminiLiveTools {
                 "1) Use set_bulb_color to change the colour (name or hex) and/or brightness (1-100) of any smart bulb, room ('bedroom', 'living room'), or 'all' lights. " +
                 "2) Use set_spotlight_color to set the IR spotlights to any colour or mode (e.g. red, blue, green, purple, orange, pink, warm white, fade, on, off) via Tuya Tap-to-Run scenes. " +
                 "3) Use activate_lighting_scene (with sceneName) to activate any saved Lighting Snapshot scene or built-in scene (Goodnight, Evening, Films, Cinema Mode). " +
-                "4) Use toggle_lights to turn all lights, a named light/group, or the spotlights on or off. " +
-                "5) Use save_tuya_scene_id when Ed asks to save, map, or auto-sync a Tuya Tap-to-Run Scene ID for a spotlight colour. " +
-                "6) Use trigger_lighting_snapshot when Ed asks to capture or save the current lights as a new lighting scene. " +
-                "7) Use control_home_device for TV controls (power, channels, volume, mute, navigation, opening apps like Discovery+ or Netflix) or other home commands. "
+                "4) Use tv_launch_app (with appName) to launch streaming apps directly on the Living Room TV. " +
+                "5) Use tv_control (with action and optional steps) for TV power, volume up/down (e.g. steps=5), mute, play/pause, home, back, directional navigation (up/down/left/right), and select. " +
+                "6) Use toggle_lights to turn all lights, a named light/group, or the spotlights on or off. " +
+                "7) Use save_tuya_scene_id when Ed asks to save, map, or auto-sync a Tuya Tap-to-Run Scene ID for a spotlight colour. " +
+                "8) Use trigger_lighting_snapshot when Ed asks to capture or save the current lights as a new lighting scene. " +
+                "9) Use control_home_device for channel numbers, channel up/down, or any other smart-home command. "
         )
+        append("Supported Streaming TV apps: ${TV_LAUNCHABLE_APP_NAMES.joinToString(", ")}. ")
         if (sessionContext != null) {
             if (sessionContext.lightNames.isNotEmpty()) {
                 append("Available light names & groups: ${sessionContext.lightNames.joinToString(", ")}. ")
@@ -539,11 +598,76 @@ object GeminiLiveTools {
                         .put("required", JSONArray().put("command")),
                 ),
         )
+        .put(
+            JSONObject()
+                .put("name", TOOL_TV_LAUNCH_APP)
+                .put(
+                    "description",
+                    "Launch a streaming app directly on the paired Android TV / Living Room TV.",
+                )
+                .put(
+                    "parameters",
+                    JSONObject()
+                        .put("type", "OBJECT")
+                        .put(
+                            "properties",
+                            JSONObject().put(
+                                "appName",
+                                JSONObject()
+                                    .put("type", "STRING")
+                                    .put(
+                                        "description",
+                                        "Name of the streaming app to launch on the TV (e.g. Netflix, BBC iPlayer, YouTube, ITVX, Channel 4, 5, discovery+, Prime Video, Disney+, Paramount+, Pluto TV, Blaze, Plex, Rakuten TV, DocPlay, Google TV, Tubi, Red Bull TV, YouTube Music).",
+                                    ),
+                            ),
+                        )
+                        .put("required", JSONArray().put("appName")),
+                ),
+        )
+        .put(
+            JSONObject()
+                .put("name", TOOL_TV_CONTROL)
+                .put(
+                    "description",
+                    "Control the paired Android TV remote (power, volume up/down with optional step count, mute, play/pause, home, back, directional navigation, select).",
+                )
+                .put(
+                    "parameters",
+                    JSONObject()
+                        .put("type", "OBJECT")
+                        .put(
+                            "properties",
+                            JSONObject()
+                                .put(
+                                    "action",
+                                    JSONObject()
+                                        .put("type", "STRING")
+                                        .put("enum", JSONArray(TV_CONTROL_ACTIONS))
+                                        .put(
+                                            "description",
+                                            "Remote action to send to the TV.",
+                                        ),
+                                )
+                                .put(
+                                    "steps",
+                                    JSONObject()
+                                        .put("type", "INTEGER")
+                                        .put(
+                                            "description",
+                                            "Optional repeat count (default 1, e.g. 5 for 'turn volume down 5 notches').",
+                                        ),
+                                ),
+                        )
+                        .put("required", JSONArray().put("action")),
+                ),
+        )
 
     fun statusLabelForTool(toolName: String): String = when (toolName) {
         TOOL_SET_BULB_COLOR -> "Setting bulb colour…"
         TOOL_SET_SPOTLIGHT_COLOR -> "Setting spotlight colour…"
         TOOL_ACTIVATE_LIGHTING_SCENE -> "Activating lighting scene…"
+        TOOL_TV_LAUNCH_APP -> "Launching TV app…"
+        TOOL_TV_CONTROL -> "Controlling TV…"
         TOOL_TOGGLE_LIGHTS -> "Controlling lights…"
         TOOL_SAVE_TUYA_SCENE_ID -> "Saving Tuya Scene ID…"
         TOOL_TRIGGER_LIGHTING_SNAPSHOT -> "Capturing Lighting Snapshot…"
@@ -562,6 +686,8 @@ object GeminiLiveTools {
                     TOOL_SET_BULB_COLOR -> handleSetBulbColor(context, args)
                     TOOL_SET_SPOTLIGHT_COLOR -> handleSetSpotlightColor(context, args)
                     TOOL_ACTIVATE_LIGHTING_SCENE -> handleActivateLightingScene(context, args)
+                    TOOL_TV_LAUNCH_APP -> handleTvLaunchApp(context, args)
+                    TOOL_TV_CONTROL -> handleTvControl(context, args)
                     TOOL_TOGGLE_LIGHTS -> handleToggleLights(context, args)
                     TOOL_SAVE_TUYA_SCENE_ID -> handleSaveTuyaSceneId(context, args)
                     TOOL_TRIGGER_LIGHTING_SNAPSHOT -> handleTriggerLightingSnapshot(context, args)
@@ -1303,7 +1429,207 @@ object GeminiLiveTools {
         return failure("No matching smart-home device, TV command, or scene found for '$effectiveCommand'.")
     }
 
+    private suspend fun handleTvLaunchApp(context: Context, args: JSONObject): GeminiToolResult {
+        val requestedName = args.optString("appName")
+            .ifBlank { args.optString("app_name") }
+            .ifBlank { args.optString("app") }
+            .trim()
+        if (requestedName.isBlank()) {
+            return failure(
+                "Please tell me which streaming app to launch on the TV (e.g. Netflix, BBC iPlayer, YouTube, ITVX, discovery+)."
+            )
+        }
+
+        val app = findMatchingTvApp(requestedName)
+            ?: return failure(
+                "I couldn't find a TV app matching '$requestedName'. Supported TV apps: ${TV_LAUNCHABLE_APP_NAMES.joinToString()}."
+            )
+
+        if (app.phoneOnly || app.deepLink.isNullOrBlank()) {
+            return failure("${app.label} is only available on this phone, not as a TV app launch.")
+        }
+
+        val roomName = loadSelectedTvRoom(context.applicationContext).displayName
+        val result = TvRemoteManager.launchOnTv(
+            context = context.applicationContext,
+            uri = app.deepLink,
+            appLabel = app.label,
+            ensureAwake = true,
+        )
+        return result.fold(
+            onSuccess = {
+                success(
+                    "Launched ${app.label} on $roomName",
+                    JSONObject()
+                        .put("appName", app.label)
+                        .put("tvRoom", roomName)
+                        .put("uri", app.deepLink),
+                )
+            },
+            onFailure = { err ->
+                failure(err.message ?: "Failed to launch ${app.label} on $roomName.")
+            },
+        )
+    }
+
+    private suspend fun handleTvControl(context: Context, args: JSONObject): GeminiToolResult {
+        val rawAction = args.optString("action").trim()
+        val action = parseTvControlAction(rawAction)
+            ?: return failure(
+                "Unknown TV action '$rawAction'. Supported actions: ${TV_CONTROL_ACTIONS.joinToString()}."
+            )
+
+        val steps = parseTvControlSteps(args)
+        val appContext = context.applicationContext
+        val roomName = loadSelectedTvRoom(appContext).displayName
+
+        val outcome: Result<String> = when (action) {
+            "power" -> TvRemoteManager.sendPowerOnTv(appContext, allowTuyaFallback = true)
+            "volume_up" -> TvRemoteManager.sendKeysOnTv(
+                context = appContext,
+                keys = List(steps) { AndroidTvKey.VolumeUp },
+                label = if (steps > 1) "Volume Up ×$steps" else "Volume Up",
+                gapMs = 80L,
+            )
+            "volume_down" -> TvRemoteManager.sendKeysOnTv(
+                context = appContext,
+                keys = List(steps) { AndroidTvKey.VolumeDown },
+                label = if (steps > 1) "Volume Down ×$steps" else "Volume Down",
+                gapMs = 80L,
+            )
+            "mute" -> TvRemoteManager.sendKeyOnTv(appContext, AndroidTvKey.Mute, "Mute")
+            "play_pause" -> TvRemoteManager.sendKeyOnTv(appContext, AndroidTvKey.MediaPlayPause, "Play/Pause")
+            "home" -> TvRemoteManager.sendKeyOnTv(appContext, AndroidTvKey.Home, "Home")
+            "back" -> TvRemoteManager.sendKeysOnTv(
+                context = appContext,
+                keys = List(steps) { AndroidTvKey.Back },
+                label = "Back",
+                gapMs = 100L,
+            )
+            "up" -> TvRemoteManager.sendKeysOnTv(
+                context = appContext,
+                keys = List(steps) { AndroidTvKey.DPadUp },
+                label = "Up",
+                gapMs = 90L,
+            )
+            "down" -> TvRemoteManager.sendKeysOnTv(
+                context = appContext,
+                keys = List(steps) { AndroidTvKey.DPadDown },
+                label = "Down",
+                gapMs = 90L,
+            )
+            "left" -> TvRemoteManager.sendKeysOnTv(
+                context = appContext,
+                keys = List(steps) { AndroidTvKey.DPadLeft },
+                label = "Left",
+                gapMs = 90L,
+            )
+            "right" -> TvRemoteManager.sendKeysOnTv(
+                context = appContext,
+                keys = List(steps) { AndroidTvKey.DPadRight },
+                label = "Right",
+                gapMs = 90L,
+            )
+            "select" -> TvRemoteManager.sendKeyOnTv(appContext, AndroidTvKey.DPadCenter, "Select")
+            else -> Result.failure(IllegalArgumentException("Unsupported TV action '$action'."))
+        }
+
+        return outcome.fold(
+            onSuccess = {
+                val stepWord = if (steps == 1) "step" else "steps"
+                val statusMsg = when (action) {
+                    "power" -> "Toggled power on $roomName"
+                    "volume_up" -> "Raised TV volume by $steps $stepWord"
+                    "volume_down" -> "Lowered TV volume by $steps $stepWord"
+                    "mute" -> "Toggled mute on $roomName"
+                    "play_pause" -> "Toggled play/pause on $roomName"
+                    "home" -> "Returned to Home screen on $roomName"
+                    "back" -> if (steps > 1) "Pressed Back $steps times on $roomName" else "Pressed Back on $roomName"
+                    "up", "down", "left", "right" -> {
+                        val dir = action.replaceFirstChar { it.uppercaseChar() }
+                        if (steps > 1) "Moved $dir $steps times on $roomName" else "Moved $dir on $roomName"
+                    }
+                    "select" -> "Pressed Select on $roomName"
+                    else -> "Sent $action to $roomName"
+                }
+                success(
+                    statusMsg,
+                    JSONObject()
+                        .put("action", action)
+                        .put("steps", steps)
+                        .put("tvRoom", roomName),
+                )
+            },
+            onFailure = { err ->
+                failure(err.message ?: "Failed to send TV action '$action' to $roomName.")
+            },
+        )
+    }
+
     // ---- Pure helpers (tested on JVM without Android framework stubs) ----
+
+    internal fun findMatchingTvApp(rawName: String): TvAppEntry? {
+        val norm = normalizeTvQuery(rawName)
+        if (norm.isEmpty()) return null
+
+        // 1. Exact label or alias match
+        SUPPORTED_TV_APPS.firstOrNull { entry ->
+            normalizeTvQuery(entry.label) == norm ||
+                entry.aliases.any { normalizeTvQuery(it) == norm }
+        }?.let { return it }
+
+        // 2. Containment match (prefer closest length match, avoiding single-char false hits like "5")
+        val candidates = SUPPORTED_TV_APPS.mapNotNull { entry ->
+            val keys = (listOf(entry.label) + entry.aliases)
+                .map(::normalizeTvQuery)
+                .filter { it.length >= 2 }
+            val bestDelta = keys.mapNotNull { key ->
+                if (key.contains(norm) || norm.contains(key)) abs(key.length - norm.length) else null
+            }.minOrNull()
+            bestDelta?.let { entry to it }
+        }
+        return candidates.minByOrNull { it.second }?.first
+    }
+
+    private fun normalizeTvQuery(raw: String): String = raw
+        .trim()
+        .lowercase(Locale.UK)
+        .replace("+", " plus ")
+        .replace(Regex("[^a-z0-9\\s]"), " ")
+        .replace(Regex("\\s+"), " ")
+        .trim()
+
+    internal fun parseTvControlAction(raw: String): String? {
+        val norm = raw.trim().lowercase(Locale.UK)
+            .replace('-', '_')
+            .replace(Regex("\\s+"), "_")
+        return when (norm) {
+            "power", "tv_power", "power_toggle", "turn_off", "turn_on", "sleep" -> "power"
+            "volume_up", "vol_up", "louder", "increase_volume" -> "volume_up"
+            "volume_down", "vol_down", "quieter", "decrease_volume", "lower_volume" -> "volume_down"
+            "mute", "unmute", "toggle_mute" -> "mute"
+            "play_pause", "play", "pause", "media_play_pause", "resume" -> "play_pause"
+            "home", "home_screen" -> "home"
+            "back", "return" -> "back"
+            "up", "dpad_up" -> "up"
+            "down", "dpad_down" -> "down"
+            "left", "dpad_left" -> "left"
+            "right", "dpad_right" -> "right"
+            "select", "ok", "enter", "confirm", "dpad_center" -> "select"
+            else -> null
+        }
+    }
+
+    internal fun parseTvControlSteps(args: JSONObject): Int {
+        if (!args.has("steps") || args.isNull("steps")) return 1
+        val raw = args.opt("steps")
+        val value = when (raw) {
+            is Number -> raw.toDouble().roundToInt()
+            is String -> raw.trim().toDoubleOrNull()?.roundToInt()
+            else -> null
+        } ?: 1
+        return value.coerceIn(1, 20)
+    }
 
     internal fun parseOptionalBrightness(args: JSONObject): Int? {
         if (!args.has("brightness") || args.isNull("brightness")) return null

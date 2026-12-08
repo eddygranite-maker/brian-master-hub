@@ -1,11 +1,14 @@
 package com.example.aibutlerbrian.ui
 
 import android.Manifest
-import android.content.Context
+import android.app.TimePickerDialog
 import android.content.Intent
 import android.content.pm.PackageManager
+import android.net.Uri
 import android.os.Build
-import androidx.core.content.edit
+import android.provider.Settings
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -37,6 +40,7 @@ import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -48,6 +52,9 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.input.VisualTransformation
@@ -56,6 +63,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.core.content.ContextCompat
 import com.example.aibutlerbrian.BuildConfig
+import com.example.aibutlerbrian.briefing.MorningBriefingConfig
 import com.example.aibutlerbrian.briefing.MorningBriefingScheduler
 import com.example.aibutlerbrian.lepro.LeproPrefs
 import com.example.aibutlerbrian.tuya.TuyaPrefs
@@ -67,9 +75,6 @@ import com.example.aibutlerbrian.voice.BrianWakeWordService
 import com.example.aibutlerbrian.voice.GeminiLiveConfig
 import com.example.aibutlerbrian.voice.LiveVoicePrefs
 import kotlinx.coroutines.launch
-
-private const val MORNING_BRIEFING_PREFS = "ai_brian_morning_briefing"
-private const val MORNING_BRIEFING_ENABLED_KEY = "enabled"
 
 /**
  * Page 6: Live Brian & Settings.
@@ -88,15 +93,18 @@ internal fun BrianAndSettingsScreen(
     modifier: Modifier = Modifier,
 ) {
     val context = LocalContext.current
+    val lifecycleOwner = LocalLifecycleOwner.current
     val scope = rememberCoroutineScope()
 
     val themePreset by BrianThemeStore.preset.collectAsState()
     var liveVoiceConfig by remember { mutableStateOf(LiveVoicePrefs.load(context)) }
     var tuyaCredentials by remember { mutableStateOf(TuyaPrefs.loadCredentials(context)) }
     var leproCredentials by remember { mutableStateOf(LeproPrefs.loadCredentials(context)) }
+    var briefingConfig by remember { mutableStateOf(MorningBriefingScheduler.loadConfig(context)) }
     var showLiveVoiceDialog by remember { mutableStateOf(false) }
     var showTuyaDialog by remember { mutableStateOf(false) }
     var showLeproDialog by remember { mutableStateOf(false) }
+    var showBriefingLocationDialog by remember { mutableStateOf(false) }
 
     var wakeWordActive by remember {
         mutableStateOf(
@@ -104,13 +112,77 @@ internal fun BrianAndSettingsScreen(
                 PackageManager.PERMISSION_GRANTED
         )
     }
-    var briefingEnabled by remember {
-        mutableStateOf(
-            context.getSharedPreferences(MORNING_BRIEFING_PREFS, Context.MODE_PRIVATE)
-                .getBoolean(MORNING_BRIEFING_ENABLED_KEY, true)
-        )
-    }
     var runningQuickCommand by remember { mutableStateOf<String?>(null) }
+
+    fun checkNotificationsGranted(): Boolean =
+        Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU ||
+            ContextCompat.checkSelfPermission(
+                context,
+                Manifest.permission.POST_NOTIFICATIONS,
+            ) == PackageManager.PERMISSION_GRANTED
+
+    var canScheduleExactAlarms by remember {
+        mutableStateOf(MorningBriefingScheduler.canScheduleExactAlarms(context))
+    }
+    var hasNotificationPermission by remember {
+        mutableStateOf(checkNotificationsGranted())
+    }
+
+    val notificationPermissionLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.RequestPermission(),
+    ) { granted ->
+        hasNotificationPermission = granted || checkNotificationsGranted()
+        if (granted) {
+            onVoiceStatusUpdate("Notifications enabled for Brian's Morning Briefing.")
+        }
+    }
+
+    DisposableEffect(lifecycleOwner) {
+        val observer = LifecycleEventObserver { _, event ->
+            if (event == Lifecycle.Event.ON_RESUME) {
+                canScheduleExactAlarms = MorningBriefingScheduler.canScheduleExactAlarms(context)
+                hasNotificationPermission = checkNotificationsGranted()
+                briefingConfig = MorningBriefingScheduler.loadConfig(context)
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
+    }
+
+    fun openBriefingTimePicker() {
+        TimePickerDialog(
+            context,
+            { _, selectedHour, selectedMinute ->
+                briefingConfig = MorningBriefingScheduler.saveConfig(
+                    context,
+                    briefingConfig.copy(hour = selectedHour, minute = selectedMinute),
+                )
+                onVoiceStatusUpdate("Morning Briefing time set to ${briefingConfig.formattedTime}.")
+            },
+            briefingConfig.hour,
+            briefingConfig.minute,
+            true,
+        ).show()
+    }
+
+    fun requestExactAlarmPermission() {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+            runCatching {
+                context.startActivity(
+                    Intent(
+                        Settings.ACTION_REQUEST_SCHEDULE_EXACT_ALARM,
+                        Uri.parse("package:${context.packageName}"),
+                    )
+                )
+            }
+        }
+    }
+
+    fun requestNotificationsPermission() {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            notificationPermissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
+        }
+    }
 
     val hasMicPermission = ContextCompat.checkSelfPermission(
         context,
@@ -495,7 +567,170 @@ internal fun BrianAndSettingsScreen(
                 }
             }
 
-            // Morning Briefing & System
+            // Morning Briefing Card
+            item(key = "settings_morning_briefing_card") {
+                Card(
+                    modifier = Modifier.fillMaxWidth(),
+                    shape = RoundedCornerShape(18.dp),
+                    colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+                    border = BorderStroke(
+                        1.dp,
+                        if (briefingConfig.enabled) {
+                            MaterialTheme.colorScheme.primary.copy(alpha = 0.55f)
+                        } else {
+                            MaterialTheme.colorScheme.outlineVariant
+                        },
+                    ),
+                ) {
+                    Column(
+                        modifier = Modifier.padding(14.dp),
+                        verticalArrangement = Arrangement.spacedBy(10.dp),
+                    ) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                        ) {
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    text = "Morning Briefing",
+                                    style = MaterialTheme.typography.titleSmall,
+                                    fontWeight = FontWeight.Bold,
+                                )
+                                Text(
+                                    text = if (briefingConfig.enabled) {
+                                        "Daily at ${briefingConfig.formattedTime} • Open-Meteo & Gemini script"
+                                    } else {
+                                        "Daily schedule paused"
+                                    },
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                )
+                            }
+                            Switch(
+                                checked = briefingConfig.enabled,
+                                onCheckedChange = { enabled ->
+                                    briefingConfig = MorningBriefingScheduler.saveConfig(
+                                        context,
+                                        briefingConfig.copy(enabled = enabled),
+                                    )
+                                    onVoiceStatusUpdate(
+                                        if (enabled) {
+                                            "Morning Briefing armed for ${briefingConfig.formattedTime} daily."
+                                        } else {
+                                            "Morning Briefing disabled."
+                                        }
+                                    )
+                                },
+                            )
+                        }
+
+                        HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+
+                        SettingsActionRow(
+                            title = "Briefing Time",
+                            subtitle = "Tap to pick the daily alarm time",
+                            badge = briefingConfig.formattedTime,
+                            highlighted = briefingConfig.enabled,
+                            onClick = ::openBriefingTimePicker,
+                        )
+
+                        HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+
+                        SettingsActionRow(
+                            title = "Weather Location",
+                            subtitle = "${briefingConfig.locationName} (${briefingConfig.formattedCoordinates})",
+                            badge = "Edit",
+                            highlighted = false,
+                            onClick = { showBriefingLocationDialog = true },
+                        )
+
+                        if (!canScheduleExactAlarms && Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                            Surface(
+                                modifier = Modifier.fillMaxWidth(),
+                                shape = RoundedCornerShape(12.dp),
+                                color = ErrorBgDark,
+                                border = BorderStroke(1.dp, ErrorBorderRed.copy(alpha = 0.7f)),
+                            ) {
+                                Column(
+                                    modifier = Modifier.padding(10.dp),
+                                    verticalArrangement = Arrangement.spacedBy(6.dp),
+                                ) {
+                                    Text(
+                                        text = "Alarms & Reminders permission needed for exact ${briefingConfig.formattedTime} delivery.",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = ErrorTextLight,
+                                    )
+                                    OutlinedButton(
+                                        onClick = ::requestExactAlarmPermission,
+                                        modifier = Modifier.fillMaxWidth(),
+                                        shape = RoundedCornerShape(10.dp),
+                                        contentPadding = PaddingValues(vertical = 6.dp),
+                                    ) {
+                                        Text("Allow Alarms & Reminders", fontSize = 11.sp, fontWeight = FontWeight.SemiBold)
+                                    }
+                                }
+                            }
+                        }
+
+                        if (!hasNotificationPermission && Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                            Surface(
+                                modifier = Modifier.fillMaxWidth(),
+                                shape = RoundedCornerShape(12.dp),
+                                color = ErrorBgDark,
+                                border = BorderStroke(1.dp, ErrorBorderRed.copy(alpha = 0.7f)),
+                            ) {
+                                Column(
+                                    modifier = Modifier.padding(10.dp),
+                                    verticalArrangement = Arrangement.spacedBy(6.dp),
+                                ) {
+                                    Text(
+                                        text = "Notifications permission is needed to show the briefing banner and Stop Briefing button.",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = ErrorTextLight,
+                                    )
+                                    OutlinedButton(
+                                        onClick = ::requestNotificationsPermission,
+                                        modifier = Modifier.fillMaxWidth(),
+                                        shape = RoundedCornerShape(10.dp),
+                                        contentPadding = PaddingValues(vertical = 6.dp),
+                                    ) {
+                                        Text("Allow Notifications", fontSize = 11.sp, fontWeight = FontWeight.SemiBold)
+                                    }
+                                }
+                            }
+                        }
+
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        ) {
+                            Button(
+                                onClick = {
+                                    MorningBriefingScheduler.triggerNow(context)
+                                    onVoiceStatusUpdate("Playing Morning Briefing (${briefingConfig.locationName})…")
+                                },
+                                modifier = Modifier.weight(1.4f),
+                                shape = RoundedCornerShape(12.dp),
+                            ) {
+                                Text("▶ Play Briefing Now", fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
+                            }
+                            OutlinedButton(
+                                onClick = {
+                                    MorningBriefingScheduler.stopNow(context)
+                                    onVoiceStatusUpdate("Stopped Morning Briefing.")
+                                },
+                                modifier = Modifier.weight(0.75f),
+                                shape = RoundedCornerShape(12.dp),
+                            ) {
+                                Text("Stop", fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
+                            }
+                        }
+                    }
+                }
+            }
+
+            // System & Permissions
             item(key = "settings_system_card") {
                 Card(
                     modifier = Modifier.fillMaxWidth(),
@@ -508,56 +743,17 @@ internal fun BrianAndSettingsScreen(
                         verticalArrangement = Arrangement.spacedBy(10.dp),
                     ) {
                         Text(
-                            text = "Preferences & System",
+                            text = "System & Permissions",
                             style = MaterialTheme.typography.titleSmall,
                             fontWeight = FontWeight.Bold,
                         )
 
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.SpaceBetween,
-                        ) {
-                            Column(modifier = Modifier.weight(1f)) {
-                                Text(
-                                    text = "Daily Morning Briefing (09:30)",
-                                    style = MaterialTheme.typography.bodyMedium,
-                                    fontWeight = FontWeight.SemiBold,
-                                )
-                                Text(
-                                    text = "Spoken weather, tasks & schedule summary",
-                                    style = MaterialTheme.typography.labelSmall,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                )
-                            }
-                            Switch(
-                                checked = briefingEnabled,
-                                onCheckedChange = { enabled ->
-                                    briefingEnabled = enabled
-                                    context.getSharedPreferences(MORNING_BRIEFING_PREFS, Context.MODE_PRIVATE)
-                                        .edit {
-                                            putBoolean(MORNING_BRIEFING_ENABLED_KEY, enabled)
-                                        }
-                                    if (enabled) {
-                                        MorningBriefingScheduler.scheduleNext(context)
-                                    }
-                                },
-                            )
-                        }
-
-                        OutlinedButton(
-                            onClick = { MorningBriefingScheduler.triggerNow(context) },
-                            modifier = Modifier.fillMaxWidth(),
-                            shape = RoundedCornerShape(12.dp),
-                        ) {
-                            Text("▶ Play Morning Briefing Now", fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
-                        }
-
-                        HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
-
                         Text(
                             text = "App v${BuildConfig.VERSION_NAME} • Android ${Build.VERSION.RELEASE} (SDK ${Build.VERSION.SDK_INT})\n" +
-                                "Permissions — Mic: ${if (hasMicPermission) "Granted" else "Denied"} • Calendar: ${if (hasCalendarPermission) "Granted" else "Not granted"}",
+                                "Permissions — Mic: ${if (hasMicPermission) "Granted" else "Denied"} • " +
+                                "Calendar: ${if (hasCalendarPermission) "Granted" else "Not granted"} • " +
+                                "Exact Alarm: ${if (canScheduleExactAlarms) "Allowed" else "Needs permission"} • " +
+                                "Notifications: ${if (hasNotificationPermission) "Allowed" else "Denied"}",
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                         )
@@ -565,6 +761,27 @@ internal fun BrianAndSettingsScreen(
                 }
             }
         }
+    }
+
+    if (showBriefingLocationDialog) {
+        BriefingLocationDialog(
+            initialConfig = briefingConfig,
+            onDismiss = { showBriefingLocationDialog = false },
+            onSave = { name, lat, lon ->
+                briefingConfig = MorningBriefingScheduler.saveConfig(
+                    context,
+                    briefingConfig.copy(
+                        locationName = name,
+                        latitude = lat,
+                        longitude = lon,
+                    ),
+                )
+                showBriefingLocationDialog = false
+                onVoiceStatusUpdate(
+                    "Morning Briefing weather set to ${briefingConfig.locationName} (${briefingConfig.formattedCoordinates})."
+                )
+            },
+        )
     }
 
     if (showLiveVoiceDialog) {
@@ -760,6 +977,87 @@ private fun LiveVoiceSettingsDialog(
             Button(
                 onClick = { onSave(apiKeyOverride, selectedVoice) },
                 enabled = apiKeyOverride.trim().isNotEmpty() || BuildConfig.GEMINI_API_KEY.isNotBlank(),
+            ) {
+                Text("Save")
+            }
+        },
+        dismissButton = {
+            TextButton(onClick = onDismiss) {
+                Text("Cancel")
+            }
+        },
+    )
+}
+
+@Composable
+private fun BriefingLocationDialog(
+    initialConfig: MorningBriefingConfig,
+    onDismiss: () -> Unit,
+    onSave: (locationName: String, latitude: Double, longitude: Double) -> Unit,
+) {
+    var town by remember(initialConfig) { mutableStateOf(initialConfig.locationName) }
+    var latText by remember(initialConfig) { mutableStateOf(initialConfig.latitude.toString()) }
+    var lonText by remember(initialConfig) { mutableStateOf(initialConfig.longitude.toString()) }
+
+    val parsedLat = latText.trim().toDoubleOrNull()?.takeIf { it in -90.0..90.0 }
+    val parsedLon = lonText.trim().toDoubleOrNull()?.takeIf { it in -180.0..180.0 }
+
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text("Briefing Weather Location", fontWeight = FontWeight.Bold) },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                Text(
+                    text = "Uses Open-Meteo (free, no API key). Defaults to Petersfield, UK (51.0037, -0.9356).",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+                OutlinedTextField(
+                    value = town,
+                    onValueChange = { town = it },
+                    label = { Text("Town / Area Name") },
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth(),
+                )
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    OutlinedTextField(
+                        value = latText,
+                        onValueChange = { latText = it },
+                        label = { Text("Latitude") },
+                        singleLine = true,
+                        modifier = Modifier.weight(1f),
+                    )
+                    OutlinedTextField(
+                        value = lonText,
+                        onValueChange = { lonText = it },
+                        label = { Text("Longitude") },
+                        singleLine = true,
+                        modifier = Modifier.weight(1f),
+                    )
+                }
+                TextButton(
+                    onClick = {
+                        town = MorningBriefingScheduler.DEFAULT_LOCATION_NAME
+                        latText = MorningBriefingScheduler.DEFAULT_LATITUDE.toString()
+                        lonText = MorningBriefingScheduler.DEFAULT_LONGITUDE.toString()
+                    },
+                    contentPadding = PaddingValues(horizontal = 4.dp, vertical = 2.dp),
+                ) {
+                    Text("Reset to Petersfield, UK", fontSize = 12.sp)
+                }
+            }
+        },
+        confirmButton = {
+            Button(
+                onClick = {
+                    if (parsedLat != null && parsedLon != null) {
+                        onSave(town.trim().ifBlank { MorningBriefingScheduler.DEFAULT_LOCATION_NAME }, parsedLat, parsedLon)
+                    }
+                },
+                enabled = parsedLat != null && parsedLon != null,
             ) {
                 Text("Save")
             }

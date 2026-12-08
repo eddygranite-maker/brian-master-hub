@@ -269,12 +269,20 @@ internal fun LightingScreen(
                     val tuyaDeferred: Deferred<List<Pair<TuyaDevice, Result<Boolean>>>> = async {
                         tuyaTargets.map { device ->
                             async<Pair<TuyaDevice, Result<Boolean>>> {
-                                val res = runCatching {
-                                    sharedTuyaClient.toggleDevicePower(
-                                        credentials = tuyaCredentials,
-                                        device = device,
-                                        turnOn = turnOn,
-                                    )
+                                val res = if (device.id == irSpotDevice?.id) {
+                                    val spotPreset = if (turnOn) SpotlightPreset.WARM_WHITE else SpotlightPreset.OFF
+                                    LightingSceneStore.triggerSpotlightPreset(
+                                        context = context,
+                                        preset = spotPreset,
+                                    ).map { true }
+                                } else {
+                                    runCatching {
+                                        sharedTuyaClient.toggleDevicePower(
+                                            credentials = tuyaCredentials,
+                                            device = device,
+                                            turnOn = turnOn,
+                                        )
+                                    }
                                 }
                                 device to res
                             }
@@ -307,17 +315,6 @@ internal fun LightingScreen(
                         if (item.id in succeededTuyaIds) item.withUpdatedPowerState(turnOn) else item
                     }
                 }
-                if (irSpotDevice != null && irSpotDevice.id in succeededTuyaIds) {
-                    val preset = if (turnOn) SpotlightPreset.WARM_WHITE else SpotlightPreset.OFF
-                    LightingSceneStore.updateShadowState(
-                        context,
-                        SpotlightShadowState(
-                            activeColorKey = preset.key,
-                            activeColorLabel = preset.label,
-                            updatedAtMillis = System.currentTimeMillis(),
-                        ),
-                    )
-                }
 
                 var succeededLeproCount = 0
                 val failures = mutableListOf<String>()
@@ -348,7 +345,34 @@ internal fun LightingScreen(
         }
     }
 
+    fun toggleSpotlightsViaShadow(turnOn: Boolean) {
+        if (isSpotlightsBusy) return
+        scope.launch {
+            isSpotlightsBusy = true
+            inlineError = null
+            statusBanner = null
+            try {
+                val preset = if (turnOn) SpotlightPreset.WARM_WHITE else SpotlightPreset.OFF
+                val result = LightingSceneStore.triggerSpotlightPreset(
+                    context = context,
+                    preset = preset,
+                )
+                result.onSuccess { msg ->
+                    statusBanner = msg
+                }.onFailure { err ->
+                    inlineError = err.message ?: "Spotlights command failed."
+                }
+            } finally {
+                isSpotlightsBusy = false
+            }
+        }
+    }
+
     fun toggleTuyaBulb(device: TuyaDevice, turnOn: Boolean) {
+        if (device.id == irSpotDevice?.id) {
+            toggleSpotlightsViaShadow(turnOn)
+            return
+        }
         if (!device.canTogglePower) return
         scope.launch {
             busyTuyaDeviceIds = busyTuyaDeviceIds + device.id
@@ -362,17 +386,6 @@ internal fun LightingScreen(
                 )
                 tuyaBulbs = tuyaBulbs.map { item ->
                     if (item.id == device.id) item.withUpdatedPowerState(turnOn) else item
-                }
-                if (device.id == irSpotDevice?.id) {
-                    val preset = if (turnOn) SpotlightPreset.WARM_WHITE else SpotlightPreset.OFF
-                    LightingSceneStore.updateShadowState(
-                        context,
-                        SpotlightShadowState(
-                            activeColorKey = preset.key,
-                            activeColorLabel = preset.label,
-                            updatedAtMillis = System.currentTimeMillis(),
-                        ),
-                    )
                 }
                 statusBanner = "${device.name} turned ${if (turnOn) "on" else "off"}."
             } catch (e: Exception) {
@@ -403,30 +416,6 @@ internal fun LightingScreen(
                 inlineError = formatLeproError(device.name, e)
             } finally {
                 busyLeproDeviceIds = busyLeproDeviceIds - device.id
-            }
-        }
-    }
-
-    fun toggleSpotlightsViaShadow(turnOn: Boolean) {
-        if (isSpotlightsBusy) return
-        scope.launch {
-            isSpotlightsBusy = true
-            inlineError = null
-            statusBanner = null
-            try {
-                val preset = if (turnOn) SpotlightPreset.WARM_WHITE else SpotlightPreset.OFF
-                val result = LightingSceneStore.triggerSpotlightPreset(
-                    context = context,
-                    preset = preset,
-                    fallbackIrSpotDevice = irSpotDevice,
-                )
-                result.onSuccess { msg ->
-                    statusBanner = msg
-                }.onFailure { err ->
-                    inlineError = err.message ?: "Spotlights command failed."
-                }
-            } finally {
-                isSpotlightsBusy = false
             }
         }
     }
@@ -776,7 +765,11 @@ internal fun LightingScreen(
                         subtitle = subtitle,
                         isOn = if (isSpot) spotlightShadow.isOn else device.isOn,
                         isOnline = device.online,
-                        isBusy = device.id in busyTuyaDeviceIds || isBulkCommandRunning,
+                        isBusy = if (isSpot) {
+                            isSpotlightsBusy || isBulkCommandRunning
+                        } else {
+                            device.id in busyTuyaDeviceIds || isBulkCommandRunning
+                        },
                         enabled = device.canTogglePower,
                         onToggle = { checked -> toggleTuyaBulb(device, checked) },
                     )
