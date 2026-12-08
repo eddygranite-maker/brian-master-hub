@@ -81,7 +81,6 @@ private const val MORNING_BRIEFING_ENABLED_KEY = "enabled"
 @Composable
 internal fun BrianAndSettingsScreen(
     voiceMessage: String,
-    onTalkToBrian: () -> Unit,
     onLiveVoice: () -> Unit,
     onOpenLightingSetup: () -> Unit,
     onOpenRemote: () -> Unit,
@@ -249,34 +248,21 @@ internal fun BrianAndSettingsScreen(
                                     fontWeight = FontWeight.Bold,
                                 )
                                 Text(
-                                    text = "Voice commands, scenes & realtime conversation",
+                                    text = "Direct Gemini Live conversation & smart-home tools",
                                     style = MaterialTheme.typography.bodySmall,
                                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                                 )
                             }
                         }
 
-                        // Primary triggers
-                        Row(
+                        // Primary trigger — direct Gemini Live Voice
+                        Button(
+                            onClick = onLiveVoice,
                             modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.spacedBy(10.dp),
+                            shape = RoundedCornerShape(14.dp),
+                            contentPadding = PaddingValues(vertical = 13.dp),
                         ) {
-                            Button(
-                                onClick = onTalkToBrian,
-                                modifier = Modifier.weight(1.2f),
-                                shape = RoundedCornerShape(14.dp),
-                                contentPadding = PaddingValues(vertical = 12.dp),
-                            ) {
-                                Text("🎙 Talk to Brian", fontWeight = FontWeight.SemiBold, maxLines = 1)
-                            }
-                            OutlinedButton(
-                                onClick = onLiveVoice,
-                                modifier = Modifier.weight(1f),
-                                shape = RoundedCornerShape(14.dp),
-                                contentPadding = PaddingValues(vertical = 12.dp),
-                            ) {
-                                Text("🔊 Live Voice", fontWeight = FontWeight.SemiBold, maxLines = 1)
-                            }
+                            Text("🎙 Talk to Brian (Live Voice)", fontWeight = FontWeight.SemiBold, maxLines = 1)
                         }
 
                         // Status / latest transcript box

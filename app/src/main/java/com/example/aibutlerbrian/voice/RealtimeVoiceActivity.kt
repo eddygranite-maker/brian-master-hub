@@ -214,11 +214,23 @@ class RealtimeVoiceActivity : ComponentActivity() {
                 }
             }
 
+            override fun onClosing(webSocket: WebSocket, code: Int, reason: String) {
+                Log.d(TAG, "Gemini Live WebSocket closing ($code): $reason")
+                webSocket.close(code, reason)
+            }
+
             override fun onClosed(webSocket: WebSocket, code: Int, reason: String) {
                 Log.d(TAG, "Gemini Live WebSocket closed ($code): $reason")
                 runOnUiThread {
                     if (!isFinishing) {
-                        val suffix = reason.takeIf { it.isNotBlank() }?.let { " ($it)" }.orEmpty()
+                        val detail = buildString {
+                            if (code != 1000) append(code)
+                            if (reason.isNotBlank()) {
+                                if (isNotEmpty()) append(": ")
+                                append(reason)
+                            }
+                        }
+                        val suffix = detail.takeIf { it.isNotBlank() }?.let { " ($it)" }.orEmpty()
                         showError("Conversation ended$suffix. Reopen Live Voice to reconnect.")
                     }
                 }
@@ -296,7 +308,7 @@ class RealtimeVoiceActivity : ComponentActivity() {
                         }
                     }
                     val textPart = part.optString("text")
-                    if (textPart.isNotBlank() && assistantTranscript.isEmpty()) {
+                    if (textPart.isNotBlank() && !part.optBoolean("thought", false) && assistantTranscript.isEmpty()) {
                         transcriptText = textPart.takeLast(600)
                     }
                 }

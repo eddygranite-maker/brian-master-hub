@@ -1,14 +1,7 @@
 package com.example.aibutlerbrian.ui
 
-import android.Manifest
-import android.app.Activity
 import android.content.Intent
-import android.content.pm.PackageManager
-import android.speech.RecognizerIntent
-import android.widget.Toast
 import androidx.activity.compose.BackHandler
-import androidx.activity.compose.rememberLauncherForActivityResult
-import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
@@ -36,10 +29,7 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
-import androidx.compose.runtime.remember
-import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -50,13 +40,10 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import androidx.core.content.ContextCompat
 import com.example.aibutlerbrian.briefing.MorningBriefingScheduler
 import com.example.aibutlerbrian.lighting.LightingAutomationManager
 import com.example.aibutlerbrian.lighting.LightingSceneStore
-import com.example.aibutlerbrian.voice.BrianVoiceCommandRouter
 import com.example.aibutlerbrian.voice.RealtimeVoiceActivity
-import kotlinx.coroutines.launch
 
 private enum class MainTab(
     val label: String,
@@ -89,7 +76,6 @@ private val othersHubTiles = listOf(
 @Composable
 fun DashboardScreen(modifier: Modifier = Modifier) {
     val context = LocalContext.current
-    val scope = rememberCoroutineScope()
 
     var activeTabName by rememberSaveable { mutableStateOf(MainTab.REMOTE.name) }
     val activeTab = MainTab.entries.firstOrNull { it.name == activeTabName } ?: MainTab.REMOTE
@@ -100,10 +86,8 @@ fun DashboardScreen(modifier: Modifier = Modifier) {
     var subRoute by rememberSaveable { mutableStateOf<String?>(null) }
 
     var voiceMessage by rememberSaveable {
-        mutableStateOf("Say a command or start a live conversation with Brian.")
+        mutableStateOf("Tap Talk to Brian to start a direct Gemini Live conversation.")
     }
-    var pendingCalendarCommand by remember { mutableStateOf<CalendarCommand?>(null) }
-    var checklistRefreshToken by remember { mutableIntStateOf(0) }
 
     LaunchedEffect(Unit) {
         MorningBriefingScheduler.ensureScheduled(context)
@@ -139,107 +123,6 @@ fun DashboardScreen(modifier: Modifier = Modifier) {
 
     BackHandler(enabled = subRoute != null || activeTab != MainTab.REMOTE) {
         navigateUp()
-    }
-
-    fun addCalendarCommand(command: CalendarCommand) {
-        voiceMessage = insertCalendarEvent(context, command)
-        Toast.makeText(context, voiceMessage, Toast.LENGTH_LONG).show()
-    }
-
-    val calendarPermissionLauncher = rememberLauncherForActivityResult(
-        contract = ActivityResultContracts.RequestMultiplePermissions(),
-    ) { permissions ->
-        val command = pendingCalendarCommand
-        val allowed = permissions[Manifest.permission.READ_CALENDAR] == true &&
-            permissions[Manifest.permission.WRITE_CALENDAR] == true
-
-        if (allowed && command != null) {
-            addCalendarCommand(command)
-        } else {
-            voiceMessage = "Calendar permission is needed before Brian can add appointments."
-        }
-        pendingCalendarCommand = null
-    }
-
-    val speechLauncher = rememberLauncherForActivityResult(
-        contract = ActivityResultContracts.StartActivityForResult(),
-    ) { result ->
-        if (result.resultCode != Activity.RESULT_OK) {
-            voiceMessage = "I did not hear a command."
-        } else {
-            val spoken = result.data
-                ?.getStringArrayListExtra(RecognizerIntent.EXTRA_RESULTS)
-                ?.firstOrNull()
-
-            if (spoken.isNullOrBlank()) {
-                voiceMessage = "I did not hear a command."
-            } else if (BrianVoiceCommandRouter.matchIntent(spoken) != null) {
-                voiceMessage = "Running: \"$spoken\"…"
-                scope.launch {
-                    val routed = BrianVoiceCommandRouter.route(context, spoken)
-                    if (routed != null) {
-                        voiceMessage = routed.message
-                        Toast.makeText(context, routed.message, Toast.LENGTH_LONG).show()
-                    }
-                }
-            } else {
-                val shoppingCommand = parseShoppingCommand(spoken)
-                if (shoppingCommand != null) {
-                    val addedCount = addShoppingItems(context, shoppingCommand)
-                    checklistRefreshToken += 1
-                    voiceMessage = if (addedCount == 1) {
-                        "${shoppingCommand.items.first()} added to ${shoppingCommand.listLabel}."
-                    } else {
-                        "$addedCount items added to ${shoppingCommand.listLabel}."
-                    }
-                    Toast.makeText(context, voiceMessage, Toast.LENGTH_LONG).show()
-                } else {
-                    val calendarCommand = parseCalendarCommand(spoken)
-                    if (calendarCommand == null) {
-                        voiceMessage = "Heard: \"$spoken\". Try: Goodnight, Films, Turn off spots, or Add milk to food shopping."
-                    } else {
-                        pendingCalendarCommand = calendarCommand
-                        val hasCalendarPermission =
-                            ContextCompat.checkSelfPermission(
-                                context,
-                                Manifest.permission.READ_CALENDAR,
-                            ) == PackageManager.PERMISSION_GRANTED &&
-                                ContextCompat.checkSelfPermission(
-                                    context,
-                                    Manifest.permission.WRITE_CALENDAR,
-                                ) == PackageManager.PERMISSION_GRANTED
-
-                        if (hasCalendarPermission) {
-                            addCalendarCommand(calendarCommand)
-                            pendingCalendarCommand = null
-                        } else {
-                            calendarPermissionLauncher.launch(
-                                arrayOf(
-                                    Manifest.permission.READ_CALENDAR,
-                                    Manifest.permission.WRITE_CALENDAR,
-                                ),
-                            )
-                        }
-                    }
-                }
-            }
-        }
-    }
-
-    fun launchVoiceCommand() {
-        val speechIntent = Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH).apply {
-            putExtra(
-                RecognizerIntent.EXTRA_LANGUAGE_MODEL,
-                RecognizerIntent.LANGUAGE_MODEL_FREE_FORM,
-            )
-            putExtra(RecognizerIntent.EXTRA_LANGUAGE, "en-GB")
-            putExtra(RecognizerIntent.EXTRA_PROMPT, "What would you like Brian to do?")
-        }
-        try {
-            speechLauncher.launch(speechIntent)
-        } catch (_: Exception) {
-            voiceMessage = "Speech recognition is not available on this phone."
-        }
     }
 
     fun launchLiveVoice() {
@@ -286,7 +169,6 @@ fun DashboardScreen(modifier: Modifier = Modifier) {
                     title = "Food Shop List",
                     subtitle = "Groceries & food items",
                     storageKey = "food_shopping",
-                    refreshToken = checklistRefreshToken,
                     itemPlaceholder = "Add grocery item",
                     onBack = { subRoute = "others/shopping" },
                 )
@@ -295,7 +177,6 @@ fun DashboardScreen(modifier: Modifier = Modifier) {
                     title = "General Shop List",
                     subtitle = "Household & general shopping",
                     storageKey = "general_shopping",
-                    refreshToken = checklistRefreshToken,
                     itemPlaceholder = "Add shopping item",
                     onBack = { subRoute = "others/shopping" },
                 )
@@ -455,7 +336,6 @@ fun DashboardScreen(modifier: Modifier = Modifier) {
                     // Page 6: Live Brian & Settings
                     MainTab.BRIAN_SETTINGS -> BrianAndSettingsScreen(
                         voiceMessage = voiceMessage,
-                        onTalkToBrian = ::launchVoiceCommand,
                         onLiveVoice = ::launchLiveVoice,
                         onOpenLightingSetup = {
                             activeTabName = MainTab.LIGHTING.name

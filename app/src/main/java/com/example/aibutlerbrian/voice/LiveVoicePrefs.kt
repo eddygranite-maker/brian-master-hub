@@ -36,7 +36,8 @@ object LiveVoicePrefs {
         val savedOverride = prefs.getString(KEY_API_KEY, null).orEmpty().trim()
         val builtInKey = BuildConfig.GEMINI_API_KEY.trim()
         val resolvedKey = savedOverride.ifBlank { builtInKey }
-        val resolvedModel = BuildConfig.GEMINI_LIVE_MODEL.trim().ifBlank { DEFAULT_MODEL }
+        val rawModel = BuildConfig.GEMINI_LIVE_MODEL.trim().ifBlank { DEFAULT_MODEL }
+        val resolvedModel = if (rawModel.startsWith("models/")) rawModel else "models/$rawModel"
         val savedVoice = prefs.getString(KEY_VOICE_NAME, null).orEmpty().trim()
             .takeIf { it in AVAILABLE_VOICES }
             ?: DEFAULT_VOICE
