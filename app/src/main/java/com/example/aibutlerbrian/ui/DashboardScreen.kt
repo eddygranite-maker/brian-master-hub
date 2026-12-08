@@ -43,6 +43,7 @@ import androidx.compose.ui.unit.sp
 import com.example.aibutlerbrian.briefing.MorningBriefingScheduler
 import com.example.aibutlerbrian.lighting.LightingAutomationManager
 import com.example.aibutlerbrian.lighting.LightingSceneStore
+import com.example.aibutlerbrian.lighting.SmartTriggerManager
 import com.example.aibutlerbrian.voice.RealtimeVoiceActivity
 
 private enum class MainTab(
@@ -93,6 +94,7 @@ fun DashboardScreen(modifier: Modifier = Modifier) {
         MorningBriefingScheduler.ensureScheduled(context)
         LightingSceneStore.ensureLoaded(context)
         LightingAutomationManager.syncAllSchedules(context)
+        SmartTriggerManager.syncAll(context)
     }
 
     fun selectTab(tab: MainTab) {

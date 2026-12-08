@@ -67,6 +67,9 @@ import com.example.aibutlerbrian.lighting.LightingSceneStore
 import com.example.aibutlerbrian.lighting.SavedLightingScene
 import com.example.aibutlerbrian.lighting.SpotlightPreset
 import com.example.aibutlerbrian.lighting.SpotlightShadowState
+import com.example.aibutlerbrian.macros.MacroPrefs
+import com.example.aibutlerbrian.macros.MacroRunner
+import com.example.aibutlerbrian.macros.MacroType
 import com.example.aibutlerbrian.tuya.LightingRoom
 import com.example.aibutlerbrian.tuya.TuyaApiException
 import com.example.aibutlerbrian.tuya.TuyaCloudClient
@@ -145,6 +148,7 @@ internal fun LightingScreen(
     var leproBulbs by remember { mutableStateOf<List<LeproDevice>>(emptyList()) }
     var isRefreshing by remember { mutableStateOf(false) }
     var isBulkCommandRunning by remember { mutableStateOf(false) }
+    var runningMacro by remember { mutableStateOf<MacroType?>(null) }
     var activatingSceneId by remember { mutableStateOf<String?>(null) }
     var busyTuyaDeviceIds by remember { mutableStateOf<Set<String>>(emptySet()) }
     var busyLeproDeviceIds by remember { mutableStateOf<Set<String>>(emptySet()) }
@@ -420,6 +424,31 @@ internal fun LightingScreen(
         }
     }
 
+    fun runRoomMacro(type: MacroType) {
+        if (runningMacro != null || isBulkCommandRunning) return
+        scope.launch {
+            runningMacro = type
+            inlineError = null
+            statusBanner = null
+            try {
+                val res = when (type) {
+                    MacroType.CINEMA -> MacroRunner.runCinemaMode(context)
+                    MacroType.GOODNIGHT -> MacroRunner.runGoodnightMode(context)
+                }
+                if (res.success) {
+                    statusBanner = res.summary
+                    refreshAll()
+                } else {
+                    inlineError = res.summary
+                }
+            } catch (e: Exception) {
+                inlineError = e.message ?: "${type.label} failed."
+            } finally {
+                runningMacro = null
+            }
+        }
+    }
+
     fun activateSavedScene(scene: SavedLightingScene) {
         if (activatingSceneId != null) return
         scope.launch {
@@ -588,6 +617,44 @@ internal fun LightingScreen(
             contentPadding = PaddingValues(bottom = 24.dp),
             verticalArrangement = Arrangement.spacedBy(10.dp),
         ) {
+            // Section 0: Full-Room Macro Modes (Cinema Mode & Goodnight)
+            item(key = "room_macros_row") {
+                val cinemaCfg = remember(savedScenes) { MacroPrefs.loadCinemaConfig(context) }
+                val cinemaSceneName = savedScenes.firstOrNull { it.id == cinemaCfg.savedSceneId }?.name
+                val cinemaSubtitle = buildString {
+                    append(cinemaSceneName ?: "Dim lights")
+                    append(" • Spots ${cinemaCfg.spotlightMode.label}")
+                    if (cinemaCfg.launchAppName.isNotBlank()) {
+                        append(" • ${cinemaCfg.launchAppName}")
+                    }
+                }
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                ) {
+                    MacroModeTileCard(
+                        icon = "🎬",
+                        title = "Cinema Mode",
+                        subtitle = cinemaSubtitle,
+                        accent = BulbOnGold,
+                        isRunning = runningMacro == MacroType.CINEMA,
+                        enabled = runningMacro == null && !isBulkCommandRunning,
+                        onClick = { runRoomMacro(MacroType.CINEMA) },
+                        modifier = Modifier.weight(1f),
+                    )
+                    MacroModeTileCard(
+                        icon = "🌙",
+                        title = "Goodnight",
+                        subtitle = "All lights & spots off • TV off",
+                        accent = MaterialTheme.colorScheme.primary,
+                        isRunning = runningMacro == MacroType.GOODNIGHT,
+                        enabled = runningMacro == null && !isBulkCommandRunning,
+                        onClick = { runRoomMacro(MacroType.GOODNIGHT) },
+                        modifier = Modifier.weight(1f),
+                    )
+                }
+            }
+
             // Section 1: Saved Scenes Grid
             item(key = "scenes_header") {
                 Row(
@@ -798,6 +865,69 @@ internal fun LightingScreen(
                     )
                 }
             }
+        }
+    }
+}
+
+@Composable
+private fun MacroModeTileCard(
+    icon: String,
+    title: String,
+    subtitle: String,
+    accent: Color,
+    isRunning: Boolean,
+    enabled: Boolean,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    Card(
+        onClick = onClick,
+        enabled = enabled,
+        modifier = modifier,
+        shape = RoundedCornerShape(16.dp),
+        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+        border = BorderStroke(1.2.dp, accent.copy(alpha = 0.65f)),
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(12.dp),
+            verticalArrangement = Arrangement.spacedBy(6.dp),
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween,
+            ) {
+                Text(text = icon, fontSize = 18.sp)
+                if (isRunning) {
+                    CircularProgressIndicator(
+                        modifier = Modifier.size(16.dp),
+                        strokeWidth = 2.dp,
+                    )
+                } else {
+                    Text(
+                        text = "Run ›",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = accent,
+                        fontWeight = FontWeight.SemiBold,
+                    )
+                }
+            }
+            Text(
+                text = title,
+                style = MaterialTheme.typography.titleSmall,
+                fontWeight = FontWeight.Bold,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+            Text(
+                text = subtitle,
+                style = MaterialTheme.typography.labelSmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                maxLines = 2,
+                overflow = TextOverflow.Ellipsis,
+            )
         }
     }
 }

@@ -26,6 +26,8 @@ import androidx.compose.material3.Button
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
@@ -64,14 +66,20 @@ import com.example.aibutlerbrian.lighting.LightingAutomation
 import com.example.aibutlerbrian.lighting.LightingAutomationManager
 import com.example.aibutlerbrian.lighting.LightingSceneStore
 import com.example.aibutlerbrian.lighting.SavedLightingScene
+import com.example.aibutlerbrian.lighting.SmartTriggerConfig
+import com.example.aibutlerbrian.lighting.SmartTriggerManager
 import com.example.aibutlerbrian.lighting.SpotlightPreset
 import com.example.aibutlerbrian.lighting.SpotlightSceneMapping
 import com.example.aibutlerbrian.lighting.SpotlightShadowState
+import com.example.aibutlerbrian.macros.CinemaMacroConfig
+import com.example.aibutlerbrian.macros.CinemaSpotlightMode
+import com.example.aibutlerbrian.macros.MacroPrefs
 import com.example.aibutlerbrian.tuya.LightingRoom
 import com.example.aibutlerbrian.tuya.TuyaCredentials
 import com.example.aibutlerbrian.tuya.TuyaDevice
 import com.example.aibutlerbrian.tuya.TuyaPrefs
 import com.example.aibutlerbrian.tuya.TuyaScene
+import com.example.aibutlerbrian.voice.GeminiLiveTools
 import java.util.Locale
 import kotlin.math.roundToInt
 import kotlinx.coroutines.Deferred
@@ -146,6 +154,9 @@ internal fun LightingSetupScreen(
     var editingAutomation by remember { mutableStateOf<LightingAutomation?>(null) }
     var isCreatingNewAutomation by remember { mutableStateOf(false) }
     var runningAutomationId by remember { mutableStateOf<String?>(null) }
+    var cinemaMacroConfig by remember { mutableStateOf(MacroPrefs.loadCinemaConfig(context)) }
+    var smartTriggerConfig by remember { mutableStateOf(SmartTriggerManager.loadConfig(context)) }
+    var runningSmartTrigger by remember { mutableStateOf<String?>(null) }
 
     var inlineError by remember { mutableStateOf<String?>(null) }
     var statusBanner by remember { mutableStateOf<String?>(null) }
@@ -892,6 +903,76 @@ internal fun LightingSetupScreen(
                     isSyncing = isSyncingTuyaScenes,
                     onSyncScenes = { syncTuyaTapToRunScenes(overwriteExisting = false) },
                     onEditPreset = { editingMappingPreset = it },
+                )
+            }
+
+            item(key = "setup_cinema_macro_card") {
+                CinemaMacroSetupCard(
+                    config = cinemaMacroConfig,
+                    savedScenes = savedScenes,
+                    onUpdateConfig = { updated ->
+                        cinemaMacroConfig = MacroPrefs.saveCinemaConfig(context, updated)
+                        statusBanner = "Saved Cinema Mode macro settings."
+                    },
+                )
+            }
+
+            item(key = "setup_smart_triggers_card") {
+                SmartTriggersAutomationsCard(
+                    config = smartTriggerConfig,
+                    savedScenes = savedScenes,
+                    runningTrigger = runningSmartTrigger,
+                    onUpdateConfig = { updated ->
+                        smartTriggerConfig = SmartTriggerManager.saveConfig(context, updated)
+                        statusBanner = "Saved Sunset & Welcome Home automation settings."
+                    },
+                    onDetectCurrentWifi = {
+                        val detected = SmartTriggerManager.readConnectedWifiSsid(context)
+                        if (detected.isNotBlank()) {
+                            smartTriggerConfig = SmartTriggerManager.saveConfig(
+                                context,
+                                smartTriggerConfig.copy(homeWifiSsid = detected),
+                            )
+                            statusBanner = "Set Home Wi-Fi SSID to '$detected'."
+                        } else {
+                            statusBanner = "Could not read Wi-Fi SSID automatically — type your home Wi-Fi name manually."
+                        }
+                    },
+                    onTestSunset = {
+                        if (runningSmartTrigger != null) return@SmartTriggersAutomationsCard
+                        scope.launch {
+                            runningSmartTrigger = "sunset"
+                            inlineError = null
+                            try {
+                                SmartTriggerManager.refreshSunsetAndSchedule(context)
+                                val summary = SmartTriggerManager.executeSunsetTrigger(context)
+                                smartTriggerConfig = SmartTriggerManager.loadConfig(context)
+                                statusBanner = "Sunset test: $summary"
+                                refreshAll()
+                            } catch (e: Exception) {
+                                inlineError = e.message ?: "Sunset trigger failed."
+                            } finally {
+                                runningSmartTrigger = null
+                            }
+                        }
+                    },
+                    onTestWelcomeHome = {
+                        if (runningSmartTrigger != null) return@SmartTriggersAutomationsCard
+                        scope.launch {
+                            runningSmartTrigger = "welcome"
+                            inlineError = null
+                            try {
+                                val summary = SmartTriggerManager.executeWelcomeHomeNow(context)
+                                smartTriggerConfig = SmartTriggerManager.loadConfig(context)
+                                statusBanner = "Welcome Home test: $summary"
+                                refreshAll()
+                            } catch (e: Exception) {
+                                inlineError = e.message ?: "Welcome Home trigger failed."
+                            } finally {
+                                runningSmartTrigger = null
+                            }
+                        }
+                    },
                 )
             }
 
@@ -2109,4 +2190,378 @@ private fun SpotlightMappingEditorDialog(
             }
         },
     )
+}
+
+@Composable
+private fun CinemaMacroSetupCard(
+    config: CinemaMacroConfig,
+    savedScenes: List<SavedLightingScene>,
+    onUpdateConfig: (CinemaMacroConfig) -> Unit,
+) {
+    val selectedSceneLabel = savedScenes.firstOrNull { it.id == config.savedSceneId }?.name
+        ?: "Dim Living Room Bulbs (default)"
+    val sceneOptions = listOf("" to "Dim Living Room Bulbs (default)") +
+        savedScenes.map { it.id to it.name }
+    val appOptions = listOf("" to "Wake TV Only (no app)") +
+        GeminiLiveTools.TV_LAUNCHABLE_APP_NAMES.map { it to it }
+    val selectedAppLabel = config.launchAppName.ifBlank { "Wake TV Only (no app)" }
+
+    Card(
+        modifier = Modifier.fillMaxWidth(),
+        shape = RoundedCornerShape(18.dp),
+        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+    ) {
+        Column(
+            modifier = Modifier.padding(14.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp),
+        ) {
+            Text(
+                text = "🎬 Cinema Mode Macro Setup",
+                style = MaterialTheme.typography.titleSmall,
+                fontWeight = FontWeight.Bold,
+            )
+            Text(
+                text = "Choose which Lighting scene, IR spotlight preset, streaming app, and TV volume step Cinema Mode runs.",
+                style = MaterialTheme.typography.labelSmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+
+            DropdownSelectorRow(
+                label = "Lighting Scene",
+                selectedText = selectedSceneLabel,
+                options = sceneOptions,
+                onSelect = { id -> onUpdateConfig(config.copy(savedSceneId = id)) },
+            )
+
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween,
+            ) {
+                Text(
+                    text = "IR Spotlights",
+                    style = MaterialTheme.typography.bodySmall,
+                    fontWeight = FontWeight.SemiBold,
+                )
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    CinemaSpotlightMode.entries.forEach { mode ->
+                        val selected = config.spotlightMode == mode
+                        Surface(
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(10.dp))
+                                .clickable { onUpdateConfig(config.copy(spotlightMode = mode)) },
+                            shape = RoundedCornerShape(10.dp),
+                            color = if (selected) MaterialTheme.colorScheme.primaryContainer else Color.Transparent,
+                            border = BorderStroke(
+                                1.dp,
+                                if (selected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.outlineVariant,
+                            ),
+                        ) {
+                            Text(
+                                text = mode.label,
+                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
+                                style = MaterialTheme.typography.labelSmall,
+                                fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
+                            )
+                        }
+                    }
+                }
+            }
+
+            DropdownSelectorRow(
+                label = "TV Streaming App",
+                selectedText = selectedAppLabel,
+                options = appOptions,
+                onSelect = { appName -> onUpdateConfig(config.copy(launchAppName = appName)) },
+            )
+
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween,
+            ) {
+                Text(
+                    text = "TV Volume Adjust",
+                    style = MaterialTheme.typography.bodySmall,
+                    fontWeight = FontWeight.SemiBold,
+                )
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                ) {
+                    OutlinedButton(
+                        onClick = {
+                            onUpdateConfig(config.copy(volumeStepAdjust = (config.safeVolumeAdjust - 1).coerceAtLeast(-10)))
+                        },
+                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
+                        shape = RoundedCornerShape(8.dp),
+                    ) { Text("−", fontWeight = FontWeight.Bold) }
+                    Text(
+                        text = when {
+                            config.safeVolumeAdjust > 0 -> "+${config.safeVolumeAdjust}"
+                            config.safeVolumeAdjust < 0 -> "${config.safeVolumeAdjust}"
+                            else -> "None"
+                        },
+                        style = MaterialTheme.typography.labelMedium,
+                        fontWeight = FontWeight.SemiBold,
+                    )
+                    OutlinedButton(
+                        onClick = {
+                            onUpdateConfig(config.copy(volumeStepAdjust = (config.safeVolumeAdjust + 1).coerceAtMost(10)))
+                        },
+                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
+                        shape = RoundedCornerShape(8.dp),
+                    ) { Text("+", fontWeight = FontWeight.Bold) }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun SmartTriggersAutomationsCard(
+    config: SmartTriggerConfig,
+    savedScenes: List<SavedLightingScene>,
+    runningTrigger: String?,
+    onUpdateConfig: (SmartTriggerConfig) -> Unit,
+    onDetectCurrentWifi: () -> Unit,
+    onTestSunset: () -> Unit,
+    onTestWelcomeHome: () -> Unit,
+) {
+    var wifiDraft by remember(config.homeWifiSsid) { mutableStateOf(config.homeWifiSsid) }
+    val sceneOptions = listOf("" to "Living Room Lights On (default)") +
+        savedScenes.map { it.id to it.name }
+    val sunsetSceneName = savedScenes.firstOrNull { it.id == config.sunsetSceneId }?.name
+        ?: "Living Room Lights On (default)"
+    val welcomeSceneName = savedScenes.firstOrNull { it.id == config.welcomeHomeSceneId }?.name
+        ?: "Living Room Lights On (default)"
+
+    Card(
+        modifier = Modifier.fillMaxWidth(),
+        shape = RoundedCornerShape(18.dp),
+        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+    ) {
+        Column(
+            modifier = Modifier.padding(14.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp),
+        ) {
+            Text(
+                text = "Automations (Sunset & Welcome Home)",
+                style = MaterialTheme.typography.titleSmall,
+                fontWeight = FontWeight.Bold,
+            )
+
+            // 1. Sunset Trigger
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween,
+            ) {
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                        text = "🌅 Sunset Trigger (−${config.sunsetOffsetMinutes} min)",
+                        style = MaterialTheme.typography.bodyMedium,
+                        fontWeight = FontWeight.SemiBold,
+                    )
+                    Text(
+                        text = buildString {
+                            append("Open-Meteo daily sunset")
+                            if (config.formattedLastSunset.isNotBlank()) {
+                                append(" • Today: ${config.formattedLastSunset}")
+                            }
+                        },
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
+                Switch(
+                    checked = config.sunsetEnabled,
+                    onCheckedChange = { enabled -> onUpdateConfig(config.copy(sunsetEnabled = enabled)) },
+                )
+            }
+
+            DropdownSelectorRow(
+                label = "Sunset Scene",
+                selectedText = sunsetSceneName,
+                options = sceneOptions,
+                onSelect = { id -> onUpdateConfig(config.copy(sunsetSceneId = id)) },
+            )
+
+            if (config.lastSunsetRunSummary.isNotBlank()) {
+                Text(
+                    text = "Last run: ${config.lastSunsetRunSummary}",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            }
+
+            OutlinedButton(
+                onClick = onTestSunset,
+                enabled = runningTrigger == null,
+                modifier = Modifier.fillMaxWidth(),
+                shape = RoundedCornerShape(10.dp),
+                contentPadding = PaddingValues(vertical = 6.dp),
+            ) {
+                if (runningTrigger == "sunset") {
+                    CircularProgressIndicator(modifier = Modifier.size(14.dp), strokeWidth = 2.dp)
+                } else {
+                    Text("Test Sunset Scene Now", fontSize = 11.sp, fontWeight = FontWeight.SemiBold)
+                }
+            }
+
+            HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+
+            // 2. Wi-Fi Welcome Home Trigger
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween,
+            ) {
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                        text = "📶 Wi-Fi “Welcome Home”",
+                        style = MaterialTheme.typography.bodyMedium,
+                        fontWeight = FontWeight.SemiBold,
+                    )
+                    Text(
+                        text = "Fires after ≥${config.minAwayMinutes}m away, after sunset / evening",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
+                Switch(
+                    checked = config.welcomeHomeEnabled,
+                    onCheckedChange = { enabled ->
+                        onUpdateConfig(
+                            config.copy(
+                                welcomeHomeEnabled = enabled,
+                                homeWifiSsid = wifiDraft.trim(),
+                            )
+                        )
+                    },
+                )
+            }
+
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                OutlinedTextField(
+                    value = wifiDraft,
+                    onValueChange = { wifiDraft = it },
+                    label = { Text("Home Wi-Fi Name (SSID)") },
+                    placeholder = { Text("e.g. BT-HomeHub") },
+                    singleLine = true,
+                    modifier = Modifier.weight(1f),
+                )
+                Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                    OutlinedButton(
+                        onClick = {
+                            onUpdateConfig(config.copy(homeWifiSsid = wifiDraft.trim()))
+                        },
+                        shape = RoundedCornerShape(10.dp),
+                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp),
+                    ) {
+                        Text("Save", fontSize = 11.sp, fontWeight = FontWeight.SemiBold)
+                    }
+                    TextButton(
+                        onClick = onDetectCurrentWifi,
+                        contentPadding = PaddingValues(horizontal = 6.dp, vertical = 2.dp),
+                    ) {
+                        Text("Detect", fontSize = 11.sp)
+                    }
+                }
+            }
+
+            DropdownSelectorRow(
+                label = "Welcome Home Scene",
+                selectedText = welcomeSceneName,
+                options = sceneOptions,
+                onSelect = { id -> onUpdateConfig(config.copy(welcomeHomeSceneId = id)) },
+            )
+
+            if (config.lastWelcomeRunSummary.isNotBlank()) {
+                Text(
+                    text = "Last run: ${config.lastWelcomeRunSummary}",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            }
+
+            OutlinedButton(
+                onClick = onTestWelcomeHome,
+                enabled = runningTrigger == null,
+                modifier = Modifier.fillMaxWidth(),
+                shape = RoundedCornerShape(10.dp),
+                contentPadding = PaddingValues(vertical = 6.dp),
+            ) {
+                if (runningTrigger == "welcome") {
+                    CircularProgressIndicator(modifier = Modifier.size(14.dp), strokeWidth = 2.dp)
+                } else {
+                    Text("Test Welcome Home Scene Now", fontSize = 11.sp, fontWeight = FontWeight.SemiBold)
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun DropdownSelectorRow(
+    label: String,
+    selectedText: String,
+    options: List<Pair<String, String>>,
+    onSelect: (String) -> Unit,
+) {
+    var expanded by remember { mutableStateOf(false) }
+
+    Row(
+        modifier = Modifier.fillMaxWidth(),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.SpaceBetween,
+    ) {
+        Text(
+            text = label,
+            style = MaterialTheme.typography.bodySmall,
+            fontWeight = FontWeight.SemiBold,
+        )
+        Box {
+            Surface(
+                modifier = Modifier
+                    .clip(RoundedCornerShape(10.dp))
+                    .clickable { expanded = true },
+                shape = RoundedCornerShape(10.dp),
+                color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.45f),
+                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+            ) {
+                Text(
+                    text = "$selectedText ▾",
+                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
+                    style = MaterialTheme.typography.labelMedium,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            }
+            DropdownMenu(
+                expanded = expanded,
+                onDismissRequest = { expanded = false },
+            ) {
+                options.forEach { (value, display) ->
+                    DropdownMenuItem(
+                        text = { Text(display, style = MaterialTheme.typography.bodySmall) },
+                        onClick = {
+                            expanded = false
+                            onSelect(value)
+                        },
+                    )
+                }
+            }
+        }
+    }
 }

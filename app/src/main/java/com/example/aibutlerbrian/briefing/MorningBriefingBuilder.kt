@@ -73,7 +73,8 @@ object MorningBriefingBuilder {
         val overdueTasks = dailyTasks
             .filter { task -> task.dueDate != null && task.dueDate.isBefore(today) }
             .map { it.text }
-        val appointments = loadTodayAppointments(appContext)
+        val appointments = (loadTodayAppointments(appContext) + loadSavedScheduleReminders(appContext))
+            .distinct()
 
         val data = BriefingData(
             dateText = dateText,
@@ -360,6 +361,29 @@ object MorningBriefingBuilder {
                     .apply()
             }
             tasks
+        } catch (_: Exception) {
+            emptyList()
+        }
+    }
+
+    private fun loadSavedScheduleReminders(context: Context): List<String> {
+        val raw = context
+            .getSharedPreferences("ai_brian_appointments", Context.MODE_PRIVATE)
+            .getString("saved_appointments", null)
+            ?: return emptyList()
+        return try {
+            val arr = JSONArray(raw)
+            buildList {
+                for (i in 0 until arr.length()) {
+                    if (size >= 5) break
+                    val obj = arr.optJSONObject(i) ?: continue
+                    val title = obj.optString("title").trim()
+                    val whenText = obj.optString("whenText").trim()
+                    if (title.isNotEmpty()) {
+                        add(if (whenText.isNotEmpty()) "$title ($whenText)" else title)
+                    }
+                }
+            }
         } catch (_: Exception) {
             emptyList()
         }

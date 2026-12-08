@@ -12,12 +12,20 @@ import com.example.aibutlerbrian.lepro.LeproPrefs
 import com.example.aibutlerbrian.lighting.LightingSceneStore
 import com.example.aibutlerbrian.lighting.SavedLightingScene
 import com.example.aibutlerbrian.lighting.SpotlightPreset
+import com.example.aibutlerbrian.macros.MacroRunner
 import com.example.aibutlerbrian.tuya.TuyaCloudClient
 import com.example.aibutlerbrian.tuya.TuyaDevice
 import com.example.aibutlerbrian.tuya.TuyaPrefs
 import com.example.aibutlerbrian.tuya.TuyaScene
+import com.example.aibutlerbrian.ui.ChecklistItem
+import com.example.aibutlerbrian.ui.SavedAppointment
 import com.example.aibutlerbrian.ui.TvRemoteManager
+import com.example.aibutlerbrian.ui.loadChecklist
+import com.example.aibutlerbrian.ui.loadSavedAppointments
 import com.example.aibutlerbrian.ui.loadSelectedTvRoom
+import com.example.aibutlerbrian.ui.saveChecklist
+import com.example.aibutlerbrian.ui.saveSavedAppointments
+import java.time.LocalDate
 import java.util.Locale
 import kotlin.math.abs
 import kotlin.math.max
@@ -85,6 +93,9 @@ object GeminiLiveTools {
     const val TOOL_ACTIVATE_LIGHTING_SCENE = "activate_lighting_scene"
     const val TOOL_TV_LAUNCH_APP = "tv_launch_app"
     const val TOOL_TV_CONTROL = "tv_control"
+    const val TOOL_ADD_SHOPPING_ITEM = "add_shopping_item"
+    const val TOOL_ADD_SCHEDULE_ITEM = "add_schedule_item"
+    const val TOOL_RUN_MACRO = "run_macro"
     const val TOOL_TOGGLE_LIGHTS = "toggle_lights"
     const val TOOL_SAVE_TUYA_SCENE_ID = "save_tuya_scene_id"
     const val TOOL_TRIGGER_LIGHTING_SNAPSHOT = "trigger_lighting_snapshot"
@@ -304,10 +315,13 @@ object GeminiLiveTools {
                 "3) Use activate_lighting_scene (with sceneName) to activate any saved Lighting Snapshot scene or built-in scene (Goodnight, Evening, Films, Cinema Mode). " +
                 "4) Use tv_launch_app (with appName) to launch streaming apps directly on the Living Room TV. " +
                 "5) Use tv_control (with action and optional steps) for TV power, volume up/down (e.g. steps=5), mute, play/pause, home, back, directional navigation (up/down/left/right), and select. " +
-                "6) Use toggle_lights to turn all lights, a named light/group, or the spotlights on or off. " +
-                "7) Use save_tuya_scene_id when Ed asks to save, map, or auto-sync a Tuya Tap-to-Run Scene ID for a spotlight colour. " +
-                "8) Use trigger_lighting_snapshot when Ed asks to capture or save the current lights as a new lighting scene. " +
-                "9) Use control_home_device for channel numbers, channel up/down, or any other smart-home command. "
+                "6) Use run_macro (with macroName='cinema' or 'goodnight') for full-room Cinema Mode or Goodnight routines (lights + spotlights + TV together). " +
+                "7) Use add_shopping_item (with item) when Ed asks to add something to his shopping list. " +
+                "8) Use add_schedule_item (with title and dateTime) when Ed asks to add an appointment, reminder, or task to his Schedule. " +
+                "9) Use toggle_lights to turn all lights, a named light/group, or the spotlights on or off. " +
+                "10) Use save_tuya_scene_id when Ed asks to save, map, or auto-sync a Tuya Tap-to-Run Scene ID for a spotlight colour. " +
+                "11) Use trigger_lighting_snapshot when Ed asks to capture or save the current lights as a new lighting scene. " +
+                "12) Use control_home_device for channel numbers, channel up/down, or any other smart-home command. "
         )
         append("Supported Streaming TV apps: ${TV_LAUNCHABLE_APP_NAMES.joinToString(", ")}. ")
         if (sessionContext != null) {
@@ -661,6 +675,91 @@ object GeminiLiveTools {
                         .put("required", JSONArray().put("action")),
                 ),
         )
+        .put(
+            JSONObject()
+                .put("name", TOOL_ADD_SHOPPING_ITEM)
+                .put(
+                    "description",
+                    "Append an item (or comma-separated items) to Ed's Shopping hub list.",
+                )
+                .put(
+                    "parameters",
+                    JSONObject()
+                        .put("type", "OBJECT")
+                        .put(
+                            "properties",
+                            JSONObject()
+                                .put(
+                                    "item",
+                                    JSONObject()
+                                        .put("type", "STRING")
+                                        .put("description", "Item to add to the shopping list, e.g. 'semi-skimmed milk' or 'AA batteries'."),
+                                )
+                                .put(
+                                    "list",
+                                    JSONObject()
+                                        .put("type", "STRING")
+                                        .put("enum", JSONArray().put("food").put("general"))
+                                        .put("description", "Optional target list: 'food' (default) or 'general'."),
+                                ),
+                        )
+                        .put("required", JSONArray().put("item")),
+                ),
+        )
+        .put(
+            JSONObject()
+                .put("name", TOOL_ADD_SCHEDULE_ITEM)
+                .put(
+                    "description",
+                    "Add a reminder, task, or appointment to Ed's Schedule hub.",
+                )
+                .put(
+                    "parameters",
+                    JSONObject()
+                        .put("type", "OBJECT")
+                        .put(
+                            "properties",
+                            JSONObject()
+                                .put(
+                                    "title",
+                                    JSONObject()
+                                        .put("type", "STRING")
+                                        .put("description", "Short title of the appointment, reminder, or task."),
+                                )
+                                .put(
+                                    "dateTime",
+                                    JSONObject()
+                                        .put("type", "STRING")
+                                        .put("description", "When it is scheduled, e.g. 'Today at 3pm', 'Tomorrow 10:30am', or 'Friday 14:00'."),
+                                ),
+                        )
+                        .put("required", JSONArray().put("title").put("dateTime")),
+                ),
+        )
+        .put(
+            JSONObject()
+                .put("name", TOOL_RUN_MACRO)
+                .put(
+                    "description",
+                    "Run a full-room macro chaining lighting scenes, Tuya IR spotlights, and TV control ('cinema' or 'goodnight').",
+                )
+                .put(
+                    "parameters",
+                    JSONObject()
+                        .put("type", "OBJECT")
+                        .put(
+                            "properties",
+                            JSONObject().put(
+                                "macroName",
+                                JSONObject()
+                                    .put("type", "STRING")
+                                    .put("enum", JSONArray().put("cinema").put("goodnight"))
+                                    .put("description", "Macro to execute: 'cinema' or 'goodnight'."),
+                            ),
+                        )
+                        .put("required", JSONArray().put("macroName")),
+                ),
+        )
 
     fun statusLabelForTool(toolName: String): String = when (toolName) {
         TOOL_SET_BULB_COLOR -> "Setting bulb colour…"
@@ -668,6 +767,9 @@ object GeminiLiveTools {
         TOOL_ACTIVATE_LIGHTING_SCENE -> "Activating lighting scene…"
         TOOL_TV_LAUNCH_APP -> "Launching TV app…"
         TOOL_TV_CONTROL -> "Controlling TV…"
+        TOOL_ADD_SHOPPING_ITEM -> "Adding to Shopping list…"
+        TOOL_ADD_SCHEDULE_ITEM -> "Saving to Schedule…"
+        TOOL_RUN_MACRO -> "Running room macro…"
         TOOL_TOGGLE_LIGHTS -> "Controlling lights…"
         TOOL_SAVE_TUYA_SCENE_ID -> "Saving Tuya Scene ID…"
         TOOL_TRIGGER_LIGHTING_SNAPSHOT -> "Capturing Lighting Snapshot…"
@@ -688,6 +790,9 @@ object GeminiLiveTools {
                     TOOL_ACTIVATE_LIGHTING_SCENE -> handleActivateLightingScene(context, args)
                     TOOL_TV_LAUNCH_APP -> handleTvLaunchApp(context, args)
                     TOOL_TV_CONTROL -> handleTvControl(context, args)
+                    TOOL_ADD_SHOPPING_ITEM -> handleAddShoppingItem(context, args)
+                    TOOL_ADD_SCHEDULE_ITEM -> handleAddScheduleItem(context, args)
+                    TOOL_RUN_MACRO -> handleRunMacro(context, args)
                     TOOL_TOGGLE_LIGHTS -> handleToggleLights(context, args)
                     TOOL_SAVE_TUYA_SCENE_ID -> handleSaveTuyaSceneId(context, args)
                     TOOL_TRIGGER_LIGHTING_SNAPSHOT -> handleTriggerLightingSnapshot(context, args)
@@ -1564,6 +1669,124 @@ object GeminiLiveTools {
                 failure(err.message ?: "Failed to send TV action '$action' to $roomName.")
             },
         )
+    }
+
+    private fun handleAddShoppingItem(context: Context, args: JSONObject): GeminiToolResult {
+        val rawItem = args.optString("item").trim()
+        if (rawItem.isBlank()) {
+            return failure("Please tell me what item to add to your shopping list.")
+        }
+        val listArg = args.optString("list").trim().lowercase(Locale.UK)
+        val isGeneral = listArg == "general"
+        val storageKey = if (isGeneral) "general_shopping" else "food_shopping"
+        val listLabel = if (isGeneral) "General Shop List" else "Food Shop List"
+
+        val itemsToAdd = rawItem
+            .split(",")
+            .map { it.trim() }
+            .filter { it.isNotEmpty() }
+        if (itemsToAdd.isEmpty()) {
+            return failure("Please specify an item to add to your shopping list.")
+        }
+
+        val appContext = context.applicationContext
+        val existing = loadChecklist(appContext, storageKey).toMutableList()
+        val baseId = System.nanoTime()
+        itemsToAdd.forEachIndexed { idx, text ->
+            existing.add(
+                ChecklistItem(
+                    id = baseId + idx,
+                    text = text,
+                    isPartDone = false,
+                    isDone = false,
+                )
+            )
+        }
+        saveChecklist(appContext, storageKey, existing)
+
+        val summary = if (itemsToAdd.size == 1) {
+            "Added ${itemsToAdd.first()} to $listLabel"
+        } else {
+            "Added ${itemsToAdd.joinToString(", ")} to $listLabel"
+        }
+        return success(
+            summary,
+            JSONObject()
+                .put("item", rawItem)
+                .put("list", listLabel)
+                .put("count", itemsToAdd.size),
+        )
+    }
+
+    private fun handleAddScheduleItem(context: Context, args: JSONObject): GeminiToolResult {
+        val title = args.optString("title").trim()
+        val dateTime = args.optString("dateTime")
+            .ifBlank { args.optString("date_time") }
+            .ifBlank { args.optString("when") }
+            .trim()
+        if (title.isBlank()) {
+            return failure("Please tell me the title of the reminder or event to add to your Schedule.")
+        }
+
+        val appContext = context.applicationContext
+        val whenLabel = dateTime.ifBlank { "Today" }
+        val existingAppointments = loadSavedAppointments(appContext).toMutableList()
+        existingAppointments.add(
+            0,
+            SavedAppointment(
+                id = System.nanoTime(),
+                title = title,
+                whenText = whenLabel,
+            )
+        )
+        saveSavedAppointments(appContext, existingAppointments)
+
+        // Also mirror today-dated reminders into Schedule -> To-Do Today so they show in daily tasks.
+        val lowerWhen = whenLabel.lowercase(Locale.UK)
+        val todayIso = LocalDate.now().toString()
+        if (lowerWhen.contains("today") || lowerWhen.contains(todayIso) || dateTime.isBlank()) {
+            val todayList = loadChecklist(appContext, "work_today").toMutableList()
+            val taskText = if (dateTime.isNotBlank() && !lowerWhen.equals("today")) {
+                "$title ($dateTime)"
+            } else {
+                title
+            }
+            todayList.add(
+                ChecklistItem(
+                    id = System.nanoTime() + 1L,
+                    text = taskText,
+                    dueDate = todayIso,
+                )
+            )
+            saveChecklist(appContext, "work_today", todayList)
+        }
+
+        val summary = "Added '$title' ($whenLabel) to your Schedule"
+        return success(
+            summary,
+            JSONObject()
+                .put("title", title)
+                .put("dateTime", whenLabel),
+        )
+    }
+
+    private suspend fun handleRunMacro(context: Context, args: JSONObject): GeminiToolResult {
+        val macroName = args.optString("macroName")
+            .ifBlank { args.optString("macro_name") }
+            .ifBlank { args.optString("macro") }
+            .trim()
+        if (macroName.isBlank()) {
+            return failure("Please specify which macro to run: 'cinema' or 'goodnight'.")
+        }
+        val result = MacroRunner.runMacroByName(context.applicationContext, macroName)
+        return if (result.success) {
+            success(
+                result.summary,
+                JSONObject().put("macroName", result.macro.key),
+            )
+        } else {
+            failure(result.summary)
+        }
     }
 
     // ---- Pure helpers (tested on JVM without Android framework stubs) ----
