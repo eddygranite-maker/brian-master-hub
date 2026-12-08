@@ -23,6 +23,7 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
@@ -30,9 +31,11 @@ import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
@@ -46,6 +49,8 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.PasswordVisualTransformation
+import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -59,6 +64,8 @@ import com.example.aibutlerbrian.ui.theme.BrianThemePreset
 import com.example.aibutlerbrian.ui.theme.BrianThemeStore
 import com.example.aibutlerbrian.voice.BrianVoiceCommandRouter
 import com.example.aibutlerbrian.voice.BrianWakeWordService
+import com.example.aibutlerbrian.voice.GeminiLiveConfig
+import com.example.aibutlerbrian.voice.LiveVoicePrefs
 import kotlinx.coroutines.launch
 
 private const val MORNING_BRIEFING_PREFS = "ai_brian_morning_briefing"
@@ -85,8 +92,10 @@ internal fun BrianAndSettingsScreen(
     val scope = rememberCoroutineScope()
 
     val themePreset by BrianThemeStore.preset.collectAsState()
+    var liveVoiceConfig by remember { mutableStateOf(LiveVoicePrefs.load(context)) }
     var tuyaCredentials by remember { mutableStateOf(TuyaPrefs.loadCredentials(context)) }
     var leproCredentials by remember { mutableStateOf(LeproPrefs.loadCredentials(context)) }
+    var showLiveVoiceDialog by remember { mutableStateOf(false) }
     var showTuyaDialog by remember { mutableStateOf(false) }
     var showLeproDialog by remember { mutableStateOf(false) }
 
@@ -382,6 +391,21 @@ internal fun BrianAndSettingsScreen(
                         )
 
                         SettingsActionRow(
+                            title = "Gemini Live Voice",
+                            subtitle = if (liveVoiceConfig.isConfigured) {
+                                val source = if (liveVoiceConfig.isUsingCustomKey) "In-app key" else "local.properties"
+                                "Direct • ${liveVoiceConfig.voiceName} • $source"
+                            } else {
+                                "Not configured — add GEMINI_API_KEY in local.properties or tap here"
+                            },
+                            badge = if (liveVoiceConfig.isConfigured) "Direct" else "Setup",
+                            highlighted = liveVoiceConfig.isConfigured,
+                            onClick = { showLiveVoiceDialog = true },
+                        )
+
+                        HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+
+                        SettingsActionRow(
                             title = "Tuya Cloud (EU)",
                             subtitle = if (tuyaCredentials.isConfigured) {
                                 "Configured • UID ${tuyaCredentials.userUid.take(10)}…"
@@ -557,6 +581,24 @@ internal fun BrianAndSettingsScreen(
         }
     }
 
+    if (showLiveVoiceDialog) {
+        LiveVoiceSettingsDialog(
+            initialConfig = liveVoiceConfig,
+            onDismiss = { showLiveVoiceDialog = false },
+            onSave = { apiKeyOverride, voiceName ->
+                liveVoiceConfig = LiveVoicePrefs.save(context, apiKeyOverride, voiceName)
+                showLiveVoiceDialog = false
+                onVoiceStatusUpdate(
+                    if (liveVoiceConfig.isConfigured) {
+                        "Gemini Live Voice ready (${liveVoiceConfig.voiceName})."
+                    } else {
+                        "No Gemini API key set."
+                    }
+                )
+            },
+        )
+    }
+
     if (showTuyaDialog) {
         TuyaSettingsDialog(
             initialCredentials = tuyaCredentials,
@@ -630,4 +672,116 @@ private fun SettingsActionRow(
             )
         }
     }
+}
+
+@Composable
+private fun LiveVoiceSettingsDialog(
+    initialConfig: GeminiLiveConfig,
+    onDismiss: () -> Unit,
+    onSave: (apiKeyOverride: String, voiceName: String) -> Unit,
+) {
+    var apiKeyOverride by remember(initialConfig) {
+        mutableStateOf(if (initialConfig.isUsingCustomKey) initialConfig.apiKey else "")
+    }
+    var selectedVoice by remember(initialConfig) { mutableStateOf(initialConfig.voiceName) }
+    var showKey by remember { mutableStateOf(false) }
+
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text("Gemini Live Voice", fontWeight = FontWeight.Bold) },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                Text(
+                    text = if (BuildConfig.GEMINI_API_KEY.isNotBlank()) {
+                        "Connects directly to Gemini Live (${initialConfig.shortModelLabel}) using the key from local.properties. Leave the field blank to keep using it."
+                    } else {
+                        "Connects directly to Gemini Live (${initialConfig.shortModelLabel}) with no custom server. Paste your Gemini API key below or set GEMINI_API_KEY in local.properties."
+                    },
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+                Text(
+                    text = "Brian's Voice",
+                    style = MaterialTheme.typography.labelMedium,
+                    fontWeight = FontWeight.SemiBold,
+                )
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                ) {
+                    LiveVoicePrefs.AVAILABLE_VOICES.forEach { voice ->
+                        val selected = voice == selectedVoice
+                        Surface(
+                            modifier = Modifier
+                                .weight(1f)
+                                .clip(RoundedCornerShape(10.dp))
+                                .clickable { selectedVoice = voice },
+                            shape = RoundedCornerShape(10.dp),
+                            color = if (selected) MaterialTheme.colorScheme.primaryContainer else Color.Transparent,
+                            border = BorderStroke(
+                                1.dp,
+                                if (selected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.outlineVariant,
+                            ),
+                        ) {
+                            Box(
+                                modifier = Modifier.padding(vertical = 8.dp, horizontal = 2.dp),
+                                contentAlignment = Alignment.Center,
+                            ) {
+                                Text(
+                                    text = voice,
+                                    fontSize = 11.sp,
+                                    fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
+                                    color = if (selected) {
+                                        MaterialTheme.colorScheme.onPrimaryContainer
+                                    } else {
+                                        MaterialTheme.colorScheme.onSurfaceVariant
+                                    },
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                            }
+                        }
+                    }
+                }
+                OutlinedTextField(
+                    value = apiKeyOverride,
+                    onValueChange = { apiKeyOverride = it },
+                    label = {
+                        Text(
+                            if (BuildConfig.GEMINI_API_KEY.isNotBlank()) {
+                                "Optional Key Override"
+                            } else {
+                                "Gemini API Key"
+                            }
+                        )
+                    },
+                    singleLine = true,
+                    visualTransformation = if (showKey) {
+                        VisualTransformation.None
+                    } else {
+                        PasswordVisualTransformation()
+                    },
+                    trailingIcon = {
+                        TextButton(onClick = { showKey = !showKey }) {
+                            Text(if (showKey) "Hide" else "Show", fontSize = 12.sp)
+                        }
+                    },
+                    modifier = Modifier.fillMaxWidth(),
+                )
+            }
+        },
+        confirmButton = {
+            Button(
+                onClick = { onSave(apiKeyOverride, selectedVoice) },
+                enabled = apiKeyOverride.trim().isNotEmpty() || BuildConfig.GEMINI_API_KEY.isNotBlank(),
+            ) {
+                Text("Save")
+            }
+        },
+        dismissButton = {
+            TextButton(onClick = onDismiss) {
+                Text("Cancel")
+            }
+        },
+    )
 }

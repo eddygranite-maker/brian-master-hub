@@ -1,3 +1,5 @@
+import java.util.Properties
+
 plugins {
     alias(libs.plugins.android.application)
     alias(libs.plugins.kotlin.compose)
@@ -16,10 +18,24 @@ android {
         versionCode = 20
         versionName = "2.11-preview"
 
-        val brianApiUrl = providers.gradleProperty("BRIAN_API_URL").orElse("").get()
-        val brianAppToken = providers.gradleProperty("BRIAN_APP_TOKEN").orElse("").get()
-        buildConfigField("String", "BRIAN_API_URL", "\"" + brianApiUrl.escapeForBuildConfig() + "\"")
-        buildConfigField("String", "BRIAN_APP_TOKEN", "\"" + brianAppToken.escapeForBuildConfig() + "\"")
+        val localProps = Properties().apply {
+            val file = rootProject.file("local.properties")
+            if (file.isFile) {
+                file.inputStream().use { load(it) }
+            }
+        }
+        val geminiApiKey = (
+            localProps.getProperty("GEMINI_API_KEY")?.takeIf { it.isNotBlank() }
+                ?: providers.gradleProperty("GEMINI_API_KEY").orNull?.takeIf { it.isNotBlank() }
+                ?: System.getenv("GEMINI_API_KEY").orEmpty()
+            ).trim()
+        val geminiLiveModel = (
+            localProps.getProperty("GEMINI_LIVE_MODEL")?.takeIf { it.isNotBlank() }
+                ?: providers.gradleProperty("GEMINI_LIVE_MODEL").orNull?.takeIf { it.isNotBlank() }
+                ?: "models/gemini-2.5-flash-native-audio-latest"
+            ).trim()
+        buildConfigField("String", "GEMINI_API_KEY", "\"" + geminiApiKey.escapeForBuildConfig() + "\"")
+        buildConfigField("String", "GEMINI_LIVE_MODEL", "\"" + geminiLiveModel.escapeForBuildConfig() + "\"")
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
     }

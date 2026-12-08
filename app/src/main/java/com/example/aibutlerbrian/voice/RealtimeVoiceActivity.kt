@@ -8,15 +8,15 @@ import android.media.AudioFormat
 import android.media.AudioRecord
 import android.media.AudioTrack
 import android.media.MediaRecorder
+import android.media.audiofx.AcousticEchoCanceler
 import android.net.Uri
 import android.os.Bundle
 import android.util.Base64
+import android.util.Log
 import android.view.WindowManager
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.compose.foundation.background
-import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -26,8 +26,10 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.MaterialTheme
@@ -47,31 +49,32 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.core.content.ContextCompat
 import androidx.lifecycle.lifecycleScope
-import com.example.aibutlerbrian.BuildConfig
-import com.example.aibutlerbrian.home.GoogleHomeController
-import com.example.aibutlerbrian.home.HomeCommandResult
 import com.example.aibutlerbrian.ui.theme.AIButlerBrianTheme
-import java.net.HttpURLConnection
-import java.net.URL
 import java.util.concurrent.Executors
+import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicInteger
 import kotlin.math.max
-import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
-import kotlinx.coroutines.withContext
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import okhttp3.Response
 import okhttp3.WebSocket
 import okhttp3.WebSocketListener
+import okio.ByteString
 import org.json.JSONArray
 import org.json.JSONObject
 
+/**
+ * Direct standalone Gemini Live API voice screen ("Talk to Brian" / Live Voice).
+ * Connects directly to Google's BidiGenerateContent WebSocket using GEMINI_API_KEY
+ * compiled from local.properties (or an optional in-app key override) — no custom server needed.
+ */
 class RealtimeVoiceActivity : ComponentActivity() {
-    private var statusText by mutableStateOf("Preparing OpenAI live voice…")
+    private var statusText by mutableStateOf("Preparing Gemini Live Voice…")
     private var transcriptText by mutableStateOf(
-        "Brian is connecting. The wake-word listener has been stopped."
+        "Brian is connecting directly to Gemini Live. The wake-word listener has been paused."
     )
     private var isMuted by mutableStateOf(false)
     private var isConnected by mutableStateOf(false)
@@ -82,6 +85,9 @@ class RealtimeVoiceActivity : ComponentActivity() {
     private val recordExecutor = Executors.newSingleThreadExecutor()
     private val playbackExecutor = Executors.newSingleThreadExecutor()
     private val httpClient = OkHttpClient.Builder()
+        .connectTimeout(15, TimeUnit.SECONDS)
+        .readTimeout(0, TimeUnit.MILLISECONDS)
+        .pingInterval(20, TimeUnit.SECONDS)
         .build()
 
     @Volatile
@@ -91,10 +97,14 @@ class RealtimeVoiceActivity : ComponentActivity() {
     private var audioRecord: AudioRecord? = null
 
     @Volatile
+    private var echoCanceler: AcousticEchoCanceler? = null
+
+    @Volatile
     private var audioTrack: AudioTrack? = null
 
     private var assistantTranscript = StringBuilder()
-    private val playbackGeneration = java.util.concurrent.atomic.AtomicInteger(0)
+    private var userTranscript = StringBuilder()
+    private val playbackGeneration = AtomicInteger(0)
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -126,13 +136,21 @@ class RealtimeVoiceActivity : ComponentActivity() {
             return
         }
 
+        val voiceConfig = LiveVoicePrefs.load(this)
+        if (!voiceConfig.isConfigured) {
+            showError(
+                "Gemini API key not configured. Add GEMINI_API_KEY to local.properties (or open Brian → Settings → Gemini Live Voice)."
+            )
+            return
+        }
+
         lifecycleScope.launch {
             try {
-                delay(700)
-                val token = withContext(Dispatchers.IO) { fetchOpenAiToken() }
-                connectOpenAi(token)
+                // Brief pause so the wake-word AudioRecord releases the microphone cleanly.
+                delay(500)
+                connectGeminiLive(voiceConfig)
             } catch (error: Exception) {
-                showError(error.message ?: "Brian could not start live voice.")
+                showError(error.message ?: "Brian could not start Gemini Live Voice.")
             }
         }
     }
@@ -158,112 +176,227 @@ class RealtimeVoiceActivity : ComponentActivity() {
         super.onDestroy()
     }
 
-    private fun connectOpenAi(token: JSONObject) {
-        statusText = "Connecting to Brian…"
+    private fun connectGeminiLive(config: GeminiLiveConfig) {
+        statusText = "Connecting to Gemini Live…"
+        val url = GEMINI_LIVE_WS_BASE + "?key=" + Uri.encode(config.apiKey)
         val request = Request.Builder()
-            .url("wss://api.openai.com/v1/realtime?model=" + Uri.encode(token.getString("model")))
-            .header("Authorization", "Bearer " + token.getString("value"))
+            .url(url)
             .build()
+
         webSocket = httpClient.newWebSocket(request, object : WebSocketListener() {
-            override fun onMessage(socket: WebSocket, text: String) {
-                this@RealtimeVoiceActivity.webSocket = socket
-                val event = runCatching { JSONObject(text) }.getOrNull() ?: return
-                runOnUiThread { handleOpenAiEvent(event) }
+            override fun onOpen(webSocket: WebSocket, response: Response) {
+                this@RealtimeVoiceActivity.webSocket = webSocket
+                Log.d(TAG, "Gemini Live WebSocket opened; sending setup for ${config.model}")
+                val setupPayload = buildSetupPayload(config)
+                webSocket.send(setupPayload.toString())
             }
-            override fun onFailure(socket: WebSocket, error: Throwable, response: Response?) {
-                runOnUiThread { if (!isFinishing) showError("Voice connection failed. Check your connection and reopen Live Voice.") }
+
+            override fun onMessage(webSocket: WebSocket, text: String) {
+                this@RealtimeVoiceActivity.webSocket = webSocket
+                handleRawServerMessage(text)
             }
-            override fun onClosed(socket: WebSocket, code: Int, reason: String) {
-                runOnUiThread { if (!isFinishing) showError("Conversation ended. Reopen Live Voice to reconnect.") }
+
+            override fun onMessage(webSocket: WebSocket, bytes: ByteString) {
+                // Gemini Live API sends JSON responses as UTF-8 binary WebSocket frames.
+                this@RealtimeVoiceActivity.webSocket = webSocket
+                handleRawServerMessage(bytes.utf8())
+            }
+
+            override fun onFailure(webSocket: WebSocket, t: Throwable, response: Response?) {
+                val httpDetail = response?.let { " (HTTP ${it.code})" }.orEmpty()
+                Log.w(TAG, "Gemini Live WebSocket failure$httpDetail: ${t.message}", t)
+                runOnUiThread {
+                    if (!isFinishing) {
+                        showError(
+                            "Gemini Live connection failed$httpDetail. ${t.message ?: "Check your internet connection and API key."}"
+                        )
+                    }
+                }
+            }
+
+            override fun onClosed(webSocket: WebSocket, code: Int, reason: String) {
+                Log.d(TAG, "Gemini Live WebSocket closed ($code): $reason")
+                runOnUiThread {
+                    if (!isFinishing) {
+                        val suffix = reason.takeIf { it.isNotBlank() }?.let { " ($it)" }.orEmpty()
+                        showError("Conversation ended$suffix. Reopen Live Voice to reconnect.")
+                    }
+                }
             }
         })
     }
 
-    private fun handleOpenAiEvent(event: JSONObject) {
+    private fun handleRawServerMessage(rawJson: String) {
+        val message = runCatching { JSONObject(rawJson) }.getOrNull() ?: return
+        runOnUiThread { handleGeminiEvent(message) }
+    }
+
+    private fun handleGeminiEvent(event: JSONObject) {
         if (isFinishing || isDestroyed) return
-        when (event.optString("type")) {
-            "session.created" -> {
-                isConnected = true
-                statusText = "Listening"
-                transcriptText = "Speak to Brian. Linked lights and plugs support on/off commands."
-                startNativeAudio()
+
+        // 1. Setup handshake complete -> start streaming mic audio
+        if (event.has("setupComplete")) {
+            Log.d(TAG, "Gemini Live setupComplete received")
+            isConnected = true
+            statusText = "Listening"
+            transcriptText = "Speak to Brian — toggle lights, save Tuya Scene IDs, capture a Lighting Snapshot, or control the TV."
+            startNativeAudio()
+            return
+        }
+
+        // 2. Server-sent GoAway warning
+        if (event.has("goAway")) {
+            statusText = "Session ending soon"
+            return
+        }
+
+        // 3. Tool / function calls from Gemini
+        event.optJSONObject("toolCall")?.let { toolCall ->
+            val functionCalls = toolCall.optJSONArray("functionCalls")
+            if (functionCalls != null && functionCalls.length() > 0) {
+                handleFunctionCalls(functionCalls)
             }
-            "response.output_audio.delta" -> {
-                statusText = "Brian is speaking"
-                playAudioChunk(event.optString("delta"))
-            }
-            "response.output_audio_transcript.delta" -> {
-                assistantTranscript.append(event.optString("delta"))
-                transcriptText = assistantTranscript.toString().takeLast(600)
-            }
-            "conversation.item.input_audio_transcription.completed" -> {
-                transcriptText = "You: " + event.optString("transcript")
-            }
-            "input_audio_buffer.speech_started" -> {
+        }
+
+        // 4. Server content (audio chunks, transcripts, interruptions, turn completion)
+        event.optJSONObject("serverContent")?.let { content ->
+            if (content.optBoolean("interrupted", false)) {
                 flushPlayback()
                 assistantTranscript = StringBuilder()
                 statusText = "Listening"
             }
-            "response.done" -> {
-                assistantTranscript = StringBuilder()
-                val response = event.optJSONObject("response") ?: return
-                if (response.optString("status") == "failed") {
-                    showError("Brian could not answer. Check the voice service and try again.")
-                    return
+
+            content.optJSONObject("inputTranscription")?.optString("text")
+                ?.takeIf { it.isNotBlank() }
+                ?.let { chunk ->
+                    userTranscript.append(chunk)
+                    transcriptText = "You: " + userTranscript.toString().trim().takeLast(500)
                 }
-                val output = response.optJSONArray("output") ?: JSONArray()
-                val calls = (0 until output.length()).mapNotNull { output.optJSONObject(it) }
-                    .filter { it.optString("type") == "function_call" }
-                if (calls.isEmpty()) { statusText = "Listening"; return }
-                lifecycleScope.launch {
-                    statusText = "Controlling your home"
-                    var executed = false
-                    for (call in calls) {
-                        val id = call.optString("call_id")
-                        if (id.isBlank() || !handledCalls.add(id)) continue
-                        executed = true
-                        val result = executeHomeTool(call)
-                        sendEvent(JSONObject().put("type", "conversation.item.create").put("item",
-                            JSONObject().put("type", "function_call_output").put("call_id", id)
-                                .put("output", result.toString())))
+
+            content.optJSONObject("outputTranscription")?.optString("text")
+                ?.takeIf { it.isNotBlank() }
+                ?.let { chunk ->
+                    userTranscript = StringBuilder()
+                    assistantTranscript.append(chunk)
+                    transcriptText = assistantTranscript.toString().trim().takeLast(600)
+                }
+
+            val modelTurn = content.optJSONObject("modelTurn")
+            val parts = modelTurn?.optJSONArray("parts")
+            if (parts != null) {
+                for (i in 0 until parts.length()) {
+                    val part = parts.optJSONObject(i) ?: continue
+                    val inlineData = part.optJSONObject("inlineData")
+                    if (inlineData != null) {
+                        val mimeType = inlineData.optString("mimeType")
+                        val audioData = inlineData.optString("data")
+                        if (mimeType.startsWith("audio/pcm", ignoreCase = true) && audioData.isNotBlank()) {
+                            statusText = "Brian is speaking"
+                            playAudioChunk(audioData)
+                        }
                     }
-                    if (executed && isConnected) sendEvent(JSONObject().put("type", "response.create"))
+                    val textPart = part.optString("text")
+                    if (textPart.isNotBlank() && assistantTranscript.isEmpty()) {
+                        transcriptText = textPart.takeLast(600)
+                    }
                 }
             }
-            "error" -> showError("The voice service reported an error. Reopen Live Voice to try again.")
+
+            if (content.optBoolean("turnComplete", false)) {
+                assistantTranscript = StringBuilder()
+                userTranscript = StringBuilder()
+                if (isConnected) {
+                    statusText = "Listening"
+                }
+            }
         }
     }
 
-    private suspend fun executeHomeTool(call: JSONObject): JSONObject {
-        return try {
-            require(call.optString("name") == HOME_TOOL_NAME) { "Unsupported command." }
-            val args = JSONObject(call.getString("arguments"))
-            val device = args.getString("device").trim()
-            require(device.isNotBlank() && device.length <= 120) { "A device name is required." }
-            require(args.get("turn_on") is Boolean) { "An explicit on/off choice is required." }
-            val result = kotlinx.coroutines.withTimeout(15_000) {
-                GoogleHomeController.setOnOff(this@RealtimeVoiceActivity, device, args.getBoolean("turn_on"))
+    private fun handleFunctionCalls(callsArray: JSONArray) {
+        val calls = (0 until callsArray.length()).mapNotNull { callsArray.optJSONObject(it) }
+        if (calls.isEmpty()) return
+
+        lifecycleScope.launch {
+            val responses = JSONArray()
+            for (call in calls) {
+                val id = call.optString("id")
+                val name = call.optString("name")
+                if (id.isNotBlank() && !handledCalls.add(id)) continue
+
+                statusText = GeminiLiveTools.statusLabelForTool(name)
+                val args = call.optJSONObject("args") ?: JSONObject()
+                val result = GeminiLiveTools.executeToolCall(this@RealtimeVoiceActivity, name, args)
+                transcriptText = result.message
+
+                val responseItem = JSONObject()
+                    .put("name", name)
+                    .put("response", result.payload)
+                if (id.isNotBlank()) {
+                    responseItem.put("id", id)
+                }
+                responses.put(responseItem)
             }
-            val message = when (result) {
-                is HomeCommandResult.Completed -> result.message
-                is HomeCommandResult.NotLinked -> result.message
-                is HomeCommandResult.DeviceNotFound -> "Device name was missing or ambiguous. Ask Ed to choose: " + result.availableNames.joinToString()
-                is HomeCommandResult.Unsupported -> result.message
-                is HomeCommandResult.Failed -> result.message
+            if (responses.length() > 0 && isConnected) {
+                sendEvent(
+                    JSONObject().put(
+                        "toolResponse",
+                        JSONObject().put("functionResponses", responses),
+                    )
+                )
             }
-            transcriptText = message
-            JSONObject().put("ok", result is HomeCommandResult.Completed).put("message", message)
-        } catch (error: kotlinx.coroutines.TimeoutCancellationException) {
-            JSONObject().put("ok", false).put("message", "Command timed out. Its outcome is unknown; do not retry automatically.")
-        } catch (error: kotlinx.coroutines.CancellationException) {
-            throw error
-        } catch (error: Exception) {
-            JSONObject().put("ok", false).put("message", "Could not execute that command. Ask Ed to check the device and connection.")
         }
+    }
+
+    private fun buildSetupPayload(config: GeminiLiveConfig): JSONObject {
+        val setup = JSONObject()
+            .put("model", config.model)
+            .put(
+                "generationConfig",
+                JSONObject()
+                    .put("responseModalities", JSONArray().put("AUDIO"))
+                    .put(
+                        "speechConfig",
+                        JSONObject().put(
+                            "voiceConfig",
+                            JSONObject().put(
+                                "prebuiltVoiceConfig",
+                                JSONObject().put("voiceName", config.voiceName),
+                            ),
+                        ),
+                    ),
+            )
+            .put(
+                "systemInstruction",
+                JSONObject().put(
+                    "parts",
+                    JSONArray().put(JSONObject().put("text", GeminiLiveTools.buildSystemPrompt())),
+                ),
+            )
+            .put("inputAudioTranscription", JSONObject())
+            .put("outputAudioTranscription", JSONObject())
+            .put(
+                "tools",
+                JSONArray().put(
+                    JSONObject().put(
+                        "functionDeclarations",
+                        GeminiLiveTools.buildToolDeclarations(),
+                    )
+                ),
+            )
+
+        return JSONObject().put("setup", setup)
     }
 
     private fun startNativeAudio() {
         if (!recording.compareAndSet(false, true)) return
+
+        if (ContextCompat.checkSelfPermission(this, Manifest.permission.RECORD_AUDIO) !=
+            PackageManager.PERMISSION_GRANTED
+        ) {
+            recording.set(false)
+            showError("Microphone permission is required for Live Voice.")
+            return
+        }
 
         try {
             val minRecordBuffer = AudioRecord.getMinBufferSize(
@@ -274,7 +407,7 @@ class RealtimeVoiceActivity : ComponentActivity() {
             if (minRecordBuffer <= 0) error("Android could not create a microphone buffer.")
 
             val recorder = AudioRecord.Builder()
-                .setAudioSource(MediaRecorder.AudioSource.VOICE_RECOGNITION)
+                .setAudioSource(MediaRecorder.AudioSource.VOICE_COMMUNICATION)
                 .setAudioFormat(
                     AudioFormat.Builder()
                         .setEncoding(AudioFormat.ENCODING_PCM_16BIT)
@@ -289,6 +422,14 @@ class RealtimeVoiceActivity : ComponentActivity() {
                 error("Android could not initialise Brian's microphone.")
             }
             audioRecord = recorder
+
+            if (AcousticEchoCanceler.isAvailable()) {
+                echoCanceler = runCatching {
+                    AcousticEchoCanceler.create(recorder.audioSessionId)?.apply {
+                        enabled = true
+                    }
+                }.getOrNull()
+            }
 
             val minPlaybackBuffer = AudioTrack.getMinBufferSize(
                 OUTPUT_SAMPLE_RATE,
@@ -322,6 +463,7 @@ class RealtimeVoiceActivity : ComponentActivity() {
             recorder.startRecording()
 
             recordExecutor.execute {
+                // 1,600 samples at 16 kHz = 100 ms chunks of 16-bit little-endian PCM
                 val samples = ShortArray(1_600)
                 while (recording.get() && !Thread.currentThread().isInterrupted) {
                     val count = recorder.read(samples, 0, samples.size)
@@ -333,9 +475,22 @@ class RealtimeVoiceActivity : ComponentActivity() {
                         bytes[index * 2] = (sample and 0xff).toByte()
                         bytes[index * 2 + 1] = ((sample shr 8) and 0xff).toByte()
                     }
-                    sendEvent(JSONObject().put("type", "input_audio_buffer.append")
-                        .put("audio", Base64.encodeToString(bytes, Base64.NO_WRAP)))
+                    val audioChunk = JSONObject()
+                        .put("mimeType", "audio/pcm;rate=$INPUT_SAMPLE_RATE")
+                        .put("data", Base64.encodeToString(bytes, Base64.NO_WRAP))
+                    sendEvent(
+                        JSONObject().put(
+                            "realtimeInput",
+                            JSONObject().put("audio", audioChunk),
+                        )
+                    )
                 }
+            }
+        } catch (error: SecurityException) {
+            recording.set(false)
+            releaseAudio()
+            runOnUiThread {
+                showError("Microphone permission was rejected. Enable it in Android Settings.")
             }
         } catch (error: Exception) {
             recording.set(false)
@@ -381,6 +536,10 @@ class RealtimeVoiceActivity : ComponentActivity() {
 
     @Synchronized
     private fun releaseAudio() {
+        val aec = echoCanceler
+        echoCanceler = null
+        runCatching { aec?.release() }
+
         val recorder = audioRecord
         audioRecord = null
         try {
@@ -398,52 +557,6 @@ class RealtimeVoiceActivity : ComponentActivity() {
             // Already stopped.
         }
         player?.release()
-    }
-
-    private fun fetchOpenAiToken(): JSONObject {
-        val apiUrl = BuildConfig.BRIAN_API_URL.trim().trimEnd('/')
-        val appToken = BuildConfig.BRIAN_APP_TOKEN.trim()
-        if (apiUrl.isBlank() || appToken.isBlank()) {
-            error("Brian needs the secure server connection in gradle.properties.")
-        }
-
-        val endpoint = if (apiUrl.endsWith("/api/chat")) {
-            apiUrl.removeSuffix("/api/chat") + "/api/realtime-token"
-        } else {
-            "$apiUrl/api/realtime-token"
-        }
-
-        require(URL(endpoint).protocol == "https") { "Brian's voice server must use HTTPS." }
-        val connection = (URL(endpoint).openConnection() as HttpURLConnection).apply {
-            instanceFollowRedirects = false
-            requestMethod = "POST"
-            connectTimeout = 15_000
-            readTimeout = 20_000
-            doOutput = true
-            setRequestProperty("Content-Type", "application/json")
-            setRequestProperty("x-brian-token", appToken)
-        }
-
-        return try {
-            connection.outputStream.use { it.write("{}".toByteArray()) }
-            val status = connection.responseCode
-            val stream = if (status in 200..299) connection.inputStream else connection.errorStream
-            val body = stream?.bufferedReader()?.use { it.readText() }.orEmpty()
-            if (status !in 200..299) {
-                val serverMessage = runCatching {
-                    JSONObject(body).optString("error")
-                }.getOrNull()
-                error(serverMessage?.takeIf { it.isNotBlank() } ?: "Voice server error $status.")
-            }
-
-            JSONObject(body).also {
-                require(it.optString("value").isNotBlank() && it.optString("model").isNotBlank()) {
-                    "The voice server did not return a session token."
-                }
-            }
-        } finally {
-            connection.disconnect()
-        }
     }
 
     private fun showError(message: String) {
@@ -465,8 +578,10 @@ class RealtimeVoiceActivity : ComponentActivity() {
     }
 
     companion object {
-        private const val HOME_TOOL_NAME = "control_home_device"
-        private const val INPUT_SAMPLE_RATE = 24_000
+        private const val TAG = "BrianGeminiLive"
+        private const val GEMINI_LIVE_WS_BASE =
+            "wss://generativelanguage.googleapis.com/ws/google.ai.generativelanguage.v1beta.GenerativeService.BidiGenerateContent"
+        private const val INPUT_SAMPLE_RATE = 16_000
         private const val OUTPUT_SAMPLE_RATE = 24_000
     }
 }
