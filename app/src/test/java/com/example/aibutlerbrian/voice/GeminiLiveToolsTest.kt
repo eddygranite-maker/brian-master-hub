@@ -1,7 +1,9 @@
 package com.example.aibutlerbrian.voice
 
+import com.example.aibutlerbrian.lighting.LightingSceneStore
 import com.example.aibutlerbrian.lighting.SavedLightingScene
 import com.example.aibutlerbrian.lighting.SpotlightPreset
+import com.example.aibutlerbrian.tuya.TuyaScene
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
@@ -9,6 +11,64 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class GeminiLiveToolsTest {
+
+    @Test
+    fun parseBulbColor_handlesNamedColorsWhiteTempsAndHexCodes() {
+        val blue = GeminiLiveTools.parseBulbColor("blue") as ParsedBulbColor.Hsv
+        assertEquals(240, blue.hue)
+        assertEquals(1000, blue.saturation)
+
+        val purple = GeminiLiveTools.parseBulbColor("Purple") as ParsedBulbColor.Hsv
+        assertEquals(280, purple.hue)
+
+        val warm = GeminiLiveTools.parseBulbColor("warm white") as ParsedBulbColor.WhiteTemp
+        assertEquals(15, warm.tempPercent)
+
+        val daylight = GeminiLiveTools.parseBulbColor("daylight") as ParsedBulbColor.WhiteTemp
+        assertEquals(95, daylight.tempPercent)
+
+        val hexRed = GeminiLiveTools.parseBulbColor("#FF0000") as ParsedBulbColor.Hsv
+        assertEquals("#FF0000", hexRed.displayLabel)
+        assertEquals(0, hexRed.hue)
+        assertEquals(1000, hexRed.saturation)
+        assertEquals(100, hexRed.impliedBrightnessPercent)
+
+        val hexShortGreen = GeminiLiveTools.parseBulbColor("#0F0") as ParsedBulbColor.Hsv
+        assertEquals("#00FF00", hexShortGreen.displayLabel)
+        assertEquals(120, hexShortGreen.hue)
+
+        val hexBareCyan = GeminiLiveTools.parseBulbColor("008080") as ParsedBulbColor.Hsv
+        assertEquals(180, hexBareCyan.hue)
+        assertEquals(1000, hexBareCyan.saturation)
+        assertEquals(50, hexBareCyan.impliedBrightnessPercent)
+
+        assertEquals(ParsedBulbColor.KeepCurrentColor, GeminiLiveTools.parseBulbColor("keep"))
+        assertNull(GeminiLiveTools.parseBulbColor("ultraviolet"))
+    }
+
+    @Test
+    fun findBestTuyaSceneForColor_matchesExtendedSpotlightScenesCleanly() {
+        val scenes = listOf(
+            TuyaScene(id = "s1", homeId = "h1", name = "Spots to red"),
+            TuyaScene(id = "s2", homeId = "h1", name = "Spots to purple"),
+            TuyaScene(id = "s3", homeId = "h1", name = "Spots fade"),
+            TuyaScene(id = "s4", homeId = "h1", name = "Spots on"),
+            TuyaScene(id = "s5", homeId = "h1", name = "Spots off"),
+            TuyaScene(id = "s6", homeId = "h1", name = "Spots orange"),
+            TuyaScene(id = "s7", homeId = "h1", name = "Spots pink"),
+            TuyaScene(id = "s8", homeId = "h1", name = "Kitchen neon"),
+        )
+
+        assertEquals("s1", LightingSceneStore.findBestTuyaSceneForColor("red", scenes)?.id)
+        assertEquals("s2", LightingSceneStore.findBestTuyaSceneForColor("purple", scenes)?.id)
+        assertEquals("s2", LightingSceneStore.findBestTuyaSceneForColor("violet", scenes)?.id)
+        assertEquals("s3", LightingSceneStore.findBestTuyaSceneForColor("fade", scenes)?.id)
+        assertEquals("s4", LightingSceneStore.findBestTuyaSceneForColor("on", scenes)?.id)
+        assertEquals("s5", LightingSceneStore.findBestTuyaSceneForColor("off", scenes)?.id)
+        assertEquals("s6", LightingSceneStore.findBestTuyaSceneForColor("orange", scenes)?.id)
+        assertEquals("s7", LightingSceneStore.findBestTuyaSceneForColor("pink", scenes)?.id)
+        assertNull(LightingSceneStore.findBestTuyaSceneForColor("chartreuse", scenes))
+    }
 
     @Test
     fun parseSpotlightPreset_acceptsCommonVoiceVariants() {
@@ -45,21 +105,42 @@ class GeminiLiveToolsTest {
     }
 
     @Test
-    fun findMatchingSavedScene_prefersExactThenPartialCaseInsensitive() {
+    fun findMatchingSavedScene_prefersExactThenClosestPartialAndTokenOverlap() {
         val scenes = listOf(
             SavedLightingScene(id = "1", name = "Evening Chill", bulbs = emptyList(), spotlightState = null),
             SavedLightingScene(id = "2", name = "Movie Night", bulbs = emptyList(), spotlightState = null),
             SavedLightingScene(id = "3", name = "Evening", bulbs = emptyList(), spotlightState = null),
+            SavedLightingScene(id = "4", name = "Cosy Reading Lamp", bulbs = emptyList(), spotlightState = null),
         )
 
         assertEquals("3", GeminiLiveTools.findMatchingSavedScene("evening", scenes)?.id)
         assertEquals("1", GeminiLiveTools.findMatchingSavedScene("chill", scenes)?.id)
         assertEquals("2", GeminiLiveTools.findMatchingSavedScene("movie night", scenes)?.id)
+        assertEquals("4", GeminiLiveTools.findMatchingSavedScene("cosy reading", scenes)?.id)
         assertNull(GeminiLiveTools.findMatchingSavedScene("disco", scenes))
     }
 
     @Test
+    fun buildSystemPrompt_includesDynamicLightsSpotlightsAndScenes() {
+        val ctx = GeminiLiveSessionContext(
+            lightNames = listOf("Big Lamp", "Little Lamp", "bedroom", "all"),
+            spotlightColors = listOf("red", "purple", "Spots fade"),
+            savedSceneNames = listOf("Cosy Evening", "Goodnight"),
+        )
+        val prompt = GeminiLiveTools.buildSystemPrompt(ctx)
+        assertTrue(prompt.contains("Big Lamp"))
+        assertTrue(prompt.contains("Little Lamp"))
+        assertTrue(prompt.contains("Spots fade"))
+        assertTrue(prompt.contains("Cosy Evening"))
+        assertTrue(prompt.contains("set_bulb_color"))
+        assertTrue(prompt.contains("set_spotlight_color"))
+        assertTrue(prompt.contains("activate_lighting_scene"))
+    }
+
+    @Test
     fun statusLabelForTool_returnsUserFriendlyLabels() {
+        assertEquals("Setting bulb colour…", GeminiLiveTools.statusLabelForTool(GeminiLiveTools.TOOL_SET_BULB_COLOR))
+        assertEquals("Setting spotlight colour…", GeminiLiveTools.statusLabelForTool(GeminiLiveTools.TOOL_SET_SPOTLIGHT_COLOR))
         assertEquals("Controlling lights…", GeminiLiveTools.statusLabelForTool(GeminiLiveTools.TOOL_TOGGLE_LIGHTS))
         assertEquals("Saving Tuya Scene ID…", GeminiLiveTools.statusLabelForTool(GeminiLiveTools.TOOL_SAVE_TUYA_SCENE_ID))
         assertEquals("Capturing Lighting Snapshot…", GeminiLiveTools.statusLabelForTool(GeminiLiveTools.TOOL_TRIGGER_LIGHTING_SNAPSHOT))

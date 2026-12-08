@@ -275,6 +275,33 @@ object LightingSceneStore {
         return updated
     }
 
+    fun saveCustomSpotlightMapping(
+        context: Context,
+        colorKey: String,
+        tuyaHomeId: String,
+        tuyaSceneId: String,
+        tuyaSceneName: String = "",
+    ): Map<String, SpotlightSceneMapping> {
+        ensureLoaded(context)
+        val normalizedKey = normalizeSpotlightColorKey(colorKey)
+        if (normalizedKey.isEmpty()) return _spotlightMappings.value
+        val updated = _spotlightMappings.value.toMutableMap()
+        val cleanedSceneId = tuyaSceneId.trim()
+        val cleanedHomeId = tuyaHomeId.trim()
+        if (cleanedSceneId.isEmpty()) {
+            updated.remove(normalizedKey)
+        } else {
+            updated[normalizedKey] = SpotlightSceneMapping(
+                presetKey = normalizedKey,
+                tuyaHomeId = cleanedHomeId,
+                tuyaSceneId = cleanedSceneId,
+                tuyaSceneName = tuyaSceneName.trim(),
+            )
+        }
+        persistMappings(context, updated)
+        return updated
+    }
+
     fun updateShadowState(context: Context, state: SpotlightShadowState): SpotlightShadowState {
         ensureLoaded(context)
         _spotlightShadowState.value = state
@@ -338,6 +365,206 @@ object LightingSceneStore {
             scenes.firstOrNull { it.name.lowercase(Locale.UK).contains(kw) }?.let { return it }
         }
         return null
+    }
+
+    internal fun normalizeSpotlightColorKey(raw: String): String {
+        val cleaned = raw.trim().lowercase(Locale.UK)
+            .replace('-', '_')
+            .replace(Regex("\\s+"), "_")
+            .replace(Regex("[^a-z0-9_]"), "")
+        return when (cleaned) {
+            "warmwhite", "warm", "soft_white", "white" -> SpotlightPreset.WARM_WHITE.key
+            "violet" -> "purple"
+            "magenta", "hot_pink" -> "pink"
+            "amber" -> "orange"
+            "aqua", "turquoise" -> "cyan"
+            "colour_fade", "color_fade", "rainbow", "cycle" -> "fade"
+            else -> cleaned
+        }
+    }
+
+    internal fun spotlightColorLabel(colorKey: String): String {
+        SpotlightPreset.fromKey(colorKey)?.let { return it.label }
+        return colorKey
+            .replace('_', ' ')
+            .trim()
+            .split(Regex("\\s+"))
+            .filter { it.isNotEmpty() }
+            .joinToString(" ") { word ->
+                word.replaceFirstChar { ch -> ch.titlecase(Locale.UK) }
+            }
+            .ifBlank { "Custom" }
+    }
+
+    internal fun spotlightColorKeywords(rawColor: String): List<String> {
+        val norm = normalizeSpotlightColorKey(rawColor)
+        return when (norm) {
+            SpotlightPreset.RED.key -> listOf("red")
+            SpotlightPreset.BLUE.key -> listOf("blue")
+            SpotlightPreset.GREEN.key -> listOf("green")
+            SpotlightPreset.WARM_WHITE.key -> listOf("warm white", "warm", "white")
+            SpotlightPreset.OFF.key -> listOf("off")
+            "on" -> listOf("on")
+            "purple" -> listOf("purple", "violet")
+            "orange" -> listOf("orange", "amber")
+            "pink" -> listOf("pink", "magenta", "rose")
+            "yellow" -> listOf("yellow", "gold")
+            "cyan" -> listOf("cyan", "aqua", "turquoise", "teal")
+            "fade" -> listOf("fade", "smooth", "cycle", "rainbow")
+            "flash" -> listOf("flash", "strobe")
+            "strobe" -> listOf("strobe", "flash")
+            "smooth" -> listOf("smooth", "fade")
+            else -> listOf(norm.replace('_', ' ')).filter { it.isNotBlank() }
+        }
+    }
+
+    /**
+     * Finds the best matching Tuya Tap-to-Run scene for any requested spotlight colour or mode
+     * (e.g. "red", "blue", "green", "purple", "orange", "pink", "fade", "on", "off").
+     * Prefers scenes mentioning "spot" and uses word-boundary matching for short keywords
+     * like "on", "off", and "red".
+     */
+    internal fun findBestTuyaSceneForColor(
+        colorQuery: String,
+        scenes: List<TuyaScene>,
+    ): TuyaScene? {
+        if (scenes.isEmpty()) return null
+        val cleanedQuery = colorQuery.trim().lowercase(Locale.UK)
+        if (cleanedQuery.isEmpty()) return null
+
+        // 1. Direct scene-name match first
+        scenes.firstOrNull { it.name.trim().lowercase(Locale.UK) == cleanedQuery }?.let { return it }
+
+        val keywords = spotlightColorKeywords(cleanedQuery)
+        if (keywords.isEmpty()) return null
+
+        val spotScenes = scenes.filter { it.name.lowercase(Locale.UK).contains("spot") }
+
+        fun matchesKeyword(sceneName: String, keyword: String): Boolean {
+            val lower = sceneName.lowercase(Locale.UK)
+            return if (keyword.length <= 3) {
+                Regex("""(?i)(^|[^a-z0-9])${Regex.escape(keyword)}($|[^a-z0-9])""").containsMatchIn(lower)
+            } else {
+                lower.contains(keyword)
+            }
+        }
+
+        for (kw in keywords) {
+            spotScenes.firstOrNull { matchesKeyword(it.name, kw) }?.let { return it }
+        }
+        for (kw in keywords) {
+            scenes.firstOrNull { matchesKeyword(it.name, kw) }?.let { return it }
+        }
+        return null
+    }
+
+    /**
+     * Triggers any spotlight colour or mode (including extended colours like purple, orange,
+     * pink, fade, on, off) by matching a saved Tuya Tap-to-Run Scene ID or discovering one from
+     * Tuya Cloud, then updating the local IR spotlight shadow state.
+     */
+    suspend fun triggerSpotlightColor(
+        context: Context,
+        colorQuery: String,
+        preloadedScenes: List<TuyaScene>? = null,
+    ): Result<String> {
+        ensureLoaded(context)
+        val appContext = context.applicationContext
+        val tuyaCreds = TuyaPrefs.loadCredentials(appContext)
+        val colorKey = normalizeSpotlightColorKey(colorQuery)
+        if (colorKey.isEmpty()) {
+            return Result.failure(IllegalArgumentException("Please specify a spotlight colour or mode."))
+        }
+        if (!tuyaCreds.isConfigured) {
+            return Result.failure(IllegalStateException("Configure Tuya Cloud credentials first."))
+        }
+
+        val label = spotlightColorLabel(colorKey)
+        val standardPreset = SpotlightPreset.fromKey(colorKey)
+        val savedMapping = _spotlightMappings.value[colorKey]
+
+        return withContext(Dispatchers.IO) {
+            try {
+                val usedHomeId: String
+                val usedSceneId: String
+                val usedSceneName: String
+
+                if (savedMapping != null && savedMapping.isMapped) {
+                    tuyaClient.triggerScene(tuyaCreds, savedMapping.tuyaHomeId, savedMapping.tuyaSceneId)
+                    usedHomeId = savedMapping.tuyaHomeId
+                    usedSceneId = savedMapping.tuyaSceneId
+                    usedSceneName = savedMapping.tuyaSceneName.ifBlank { "Spotlights $label" }
+                } else {
+                    val discovered = preloadedScenes?.takeIf { it.isNotEmpty() }
+                        ?: try {
+                            tuyaClient.getUserScenes(tuyaCreds)
+                        } catch (e: CancellationException) {
+                            throw e
+                        } catch (_: Exception) {
+                            emptyList()
+                        }
+
+                    val matchedScene = findBestTuyaSceneForColor(colorQuery, discovered)
+                        ?: return@withContext Result.failure(
+                            IllegalStateException(
+                                buildString {
+                                    append("No Tuya Tap-to-Run scene matched spotlights '$colorQuery'.")
+                                    val spotNames = discovered
+                                        .filter { it.name.lowercase(Locale.UK).contains("spot") }
+                                        .map { it.name }
+                                    if (spotNames.isNotEmpty()) {
+                                        append(" Available spotlight scenes: ${spotNames.joinToString()}.")
+                                    }
+                                }
+                            )
+                        )
+
+                    tuyaClient.triggerScene(tuyaCreds, matchedScene.homeId, matchedScene.id)
+                    if (standardPreset != null) {
+                        saveSpotlightMapping(
+                            context = appContext,
+                            preset = standardPreset,
+                            tuyaHomeId = matchedScene.homeId,
+                            tuyaSceneId = matchedScene.id,
+                            tuyaSceneName = matchedScene.name,
+                        )
+                    } else {
+                        saveCustomSpotlightMapping(
+                            context = appContext,
+                            colorKey = colorKey,
+                            tuyaHomeId = matchedScene.homeId,
+                            tuyaSceneId = matchedScene.id,
+                            tuyaSceneName = matchedScene.name,
+                        )
+                    }
+                    usedHomeId = matchedScene.homeId
+                    usedSceneId = matchedScene.id
+                    usedSceneName = matchedScene.name
+                }
+
+                val shadow = SpotlightShadowState(
+                    activeColorKey = colorKey,
+                    activeColorLabel = label,
+                    tuyaHomeId = usedHomeId,
+                    tuyaSceneId = usedSceneId,
+                    tuyaSceneName = usedSceneName,
+                    updatedAtMillis = System.currentTimeMillis(),
+                )
+                updateShadowState(appContext, shadow)
+                val shortStatus = when (colorKey) {
+                    SpotlightPreset.OFF.key -> "Turned spots off"
+                    "on" -> "Turned spots on"
+                    else -> "Triggered spots to ${label.lowercase(Locale.UK)}"
+                }
+                Log.d(TAG, "Spotlight color '$colorQuery' triggered scene '$usedSceneName' ($usedSceneId) & shadow updated")
+                Result.success(shortStatus)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Throwable) {
+                Log.d(TAG, "Spotlight color '$colorQuery' failed: ${e.message}")
+                Result.failure(e)
+            }
+        }
     }
 
     /**

@@ -55,8 +55,11 @@ import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicInteger
 import kotlin.math.max
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.async
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import okhttp3.Response
@@ -146,9 +149,16 @@ class RealtimeVoiceActivity : ComponentActivity() {
 
         lifecycleScope.launch {
             try {
-                // Brief pause so the wake-word AudioRecord releases the microphone cleanly.
+                // Load live light names, spotlight colours & saved scenes in parallel with the
+                // brief pause that lets the wake-word AudioRecord release the microphone cleanly.
+                val contextDeferred = async(Dispatchers.IO) {
+                    GeminiLiveTools.loadSessionContext(this@RealtimeVoiceActivity)
+                }
                 delay(500)
-                connectGeminiLive(voiceConfig)
+                val sessionContext = contextDeferred.await()
+                if (!isFinishing && !isDestroyed) {
+                    connectGeminiLive(voiceConfig, sessionContext)
+                }
             } catch (error: Exception) {
                 showError(error.message ?: "Brian could not start Gemini Live Voice.")
             }
@@ -176,7 +186,10 @@ class RealtimeVoiceActivity : ComponentActivity() {
         super.onDestroy()
     }
 
-    private fun connectGeminiLive(config: GeminiLiveConfig) {
+    private fun connectGeminiLive(
+        config: GeminiLiveConfig,
+        sessionContext: GeminiLiveSessionContext,
+    ) {
         statusText = "Connecting to Gemini Live…"
         val url = GEMINI_LIVE_WS_BASE + "?key=" + Uri.encode(config.apiKey)
         val request = Request.Builder()
@@ -187,7 +200,7 @@ class RealtimeVoiceActivity : ComponentActivity() {
             override fun onOpen(webSocket: WebSocket, response: Response) {
                 this@RealtimeVoiceActivity.webSocket = webSocket
                 Log.d(TAG, "Gemini Live WebSocket opened; sending setup for ${config.model}")
-                val setupPayload = buildSetupPayload(config)
+                val setupPayload = buildSetupPayload(config, sessionContext)
                 webSocket.send(setupPayload.toString())
             }
 
@@ -251,7 +264,7 @@ class RealtimeVoiceActivity : ComponentActivity() {
             Log.d(TAG, "Gemini Live setupComplete received")
             isConnected = true
             statusText = "Listening"
-            transcriptText = "Speak to Brian — toggle lights, save Tuya Scene IDs, capture a Lighting Snapshot, or control the TV."
+            transcriptText = "Speak to Brian — change bulb colours & brightness, set spotlight colours, activate lighting scenes, or control the TV."
             startNativeAudio()
             return
         }
@@ -337,7 +350,9 @@ class RealtimeVoiceActivity : ComponentActivity() {
 
                 statusText = GeminiLiveTools.statusLabelForTool(name)
                 val args = call.optJSONObject("args") ?: JSONObject()
-                val result = GeminiLiveTools.executeToolCall(this@RealtimeVoiceActivity, name, args)
+                val result = withContext(Dispatchers.IO) {
+                    GeminiLiveTools.executeToolCall(this@RealtimeVoiceActivity, name, args)
+                }
                 transcriptText = result.message
 
                 val responseItem = JSONObject()
@@ -359,7 +374,10 @@ class RealtimeVoiceActivity : ComponentActivity() {
         }
     }
 
-    private fun buildSetupPayload(config: GeminiLiveConfig): JSONObject {
+    private fun buildSetupPayload(
+        config: GeminiLiveConfig,
+        sessionContext: GeminiLiveSessionContext,
+    ): JSONObject {
         val setup = JSONObject()
             .put("model", config.model)
             .put(
@@ -381,7 +399,9 @@ class RealtimeVoiceActivity : ComponentActivity() {
                 "systemInstruction",
                 JSONObject().put(
                     "parts",
-                    JSONArray().put(JSONObject().put("text", GeminiLiveTools.buildSystemPrompt())),
+                    JSONArray().put(
+                        JSONObject().put("text", GeminiLiveTools.buildSystemPrompt(sessionContext))
+                    ),
                 ),
             )
             .put("inputAudioTranscription", JSONObject())
