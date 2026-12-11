@@ -1,5 +1,7 @@
 package com.example.aibutlerbrian.lighting
 
+import com.example.aibutlerbrian.macros.CinemaMacroConfig
+import com.example.aibutlerbrian.macros.MacroRunner
 import com.example.aibutlerbrian.macros.MacroType
 import java.time.ZoneId
 import java.time.ZonedDateTime
@@ -83,5 +85,31 @@ class SmartTriggerAndMacroTest {
         // Already triggered within cooldown
         val recentRun = validConfig.copy(lastWelcomeRunMillis = eveningMs - 10 * 60_000L)
         assertFalse(SmartTriggerManager.shouldTriggerWelcomeHome(recentRun, eveningNow, "MyHomeWiFi", todaySunset))
+    }
+
+    @Test
+    fun cinemaMacroConfig_defaultsOpenLeproAppToTrue_andSelectsLeproPackage() {
+        assertTrue(CinemaMacroConfig().openLeproApp)
+
+        val exactMatch = listOf(
+            "com.example.other" to "Settings",
+            "com.lepro.plus" to "Lepro+",
+            "com.lepro.custom" to "Lepro",
+        )
+        assertEquals("com.lepro.custom", MacroRunner.selectLeproPackage(exactMatch))
+
+        val plusFallback = listOf(
+            "com.example.other" to "Clock",
+            "com.lepro.light" to "Lepro+",
+        )
+        assertEquals("com.lepro.light", MacroRunner.selectLeproPackage(plusFallback))
+
+        val packageFallback = listOf(
+            "com.example.other" to "Clock",
+            "com.lepro.lampux" to "Smart Bulbs",
+        )
+        assertEquals("com.lepro.lampux", MacroRunner.selectLeproPackage(packageFallback))
+
+        assertNull(MacroRunner.selectLeproPackage(listOf("com.netflix.mediaclient" to "Netflix")))
     }
 }

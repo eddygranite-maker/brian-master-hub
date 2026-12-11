@@ -673,6 +673,9 @@ internal fun LightingScreen(
                     if (cinemaCfg.launchAppName.isNotBlank()) {
                         append(" • ${cinemaCfg.launchAppName}")
                     }
+                    if (cinemaCfg.openLeproApp) {
+                        append(" • Lepro")
+                    }
                 }
                 val bangCfg = remember(cinemaBangState.isRunning) { CinemaBangPrefs.loadConfig(context) }
                 val bangSubtitle = when {

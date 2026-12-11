@@ -1,6 +1,10 @@
 package com.example.aibutlerbrian.macros
 
+import android.content.ActivityNotFoundException
 import android.content.Context
+import android.content.Intent
+import android.content.pm.PackageManager
+import android.os.Build
 import android.util.Log
 import androidx.core.content.edit
 import com.example.aibutlerbrian.androidtv.AndroidTvKey
@@ -66,9 +70,16 @@ data class CinemaMacroConfig(
     val spotlightMode: CinemaSpotlightMode = CinemaSpotlightMode.OFF,
     val launchAppName: String = "",
     val volumeStepAdjust: Int = 0,
+    val openLeproApp: Boolean = true,
 ) {
     val safeVolumeAdjust: Int get() = volumeStepAdjust.coerceIn(-10, 10)
 }
+
+data class LeproLaunchResult(
+    val launched: Boolean,
+    val statusMessage: String,
+    val resolvedPackage: String? = null,
+)
 
 data class MacroRunResult(
     val macro: MacroType,
@@ -82,6 +93,7 @@ object MacroPrefs {
     private const val KEY_CINEMA_SPOTLIGHT_MODE = "cinema_spotlight_mode"
     private const val KEY_CINEMA_LAUNCH_APP = "cinema_launch_app"
     private const val KEY_CINEMA_VOLUME_ADJUST = "cinema_volume_adjust"
+    private const val KEY_CINEMA_OPEN_LEPRO_APP = "cinema_open_lepro_app"
 
     private fun prefs(context: Context) =
         context.applicationContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
@@ -93,6 +105,7 @@ object MacroPrefs {
             spotlightMode = CinemaSpotlightMode.fromKey(sp.getString(KEY_CINEMA_SPOTLIGHT_MODE, null)),
             launchAppName = sp.getString(KEY_CINEMA_LAUNCH_APP, "").orEmpty().trim(),
             volumeStepAdjust = sp.getInt(KEY_CINEMA_VOLUME_ADJUST, 0).coerceIn(-10, 10),
+            openLeproApp = sp.getBoolean(KEY_CINEMA_OPEN_LEPRO_APP, true),
         )
     }
 
@@ -107,6 +120,7 @@ object MacroPrefs {
             putString(KEY_CINEMA_SPOTLIGHT_MODE, clean.spotlightMode.key)
             putString(KEY_CINEMA_LAUNCH_APP, clean.launchAppName)
             putInt(KEY_CINEMA_VOLUME_ADJUST, clean.volumeStepAdjust)
+            putBoolean(KEY_CINEMA_OPEN_LEPRO_APP, clean.openLeproApp)
         }
         return clean
     }
@@ -196,6 +210,15 @@ object MacroRunner {
                 }
             }
 
+            // Step 5: Auto-launch Lepro app at the end of Cinema Mode (if enabled)
+            if (macroConfig.openLeproApp) {
+                val leproLaunch = launchLeproApp(context)
+                if (leproLaunch.launched) {
+                    anySuccess = true
+                }
+                steps.add(leproLaunch.statusMessage)
+            }
+
             val summary = if (steps.isEmpty()) {
                 "Cinema Mode triggered."
             } else {
@@ -252,6 +275,121 @@ object MacroRunner {
                 success = anySuccess,
                 summary = summary,
             )
+        }
+    }
+
+    internal val FALLBACK_LEPRO_PACKAGES = listOf(
+        "com.lepro.smart",
+        "com.lepro.light",
+        "com.lepro.lampux",
+        "com.lepro.home",
+        "com.lepro.app",
+        "com.lepro.ai",
+        "com.lepro.iot",
+        "com.lepro.leproplus",
+        "com.innovation.lepro",
+        "com.lepro.smartlife",
+    )
+
+    /**
+     * Picks the best Lepro package from `(packageName, appLabel)` launcher entries:
+     * 1. Exact case-insensitive label `"Lepro"`
+     * 2. Label `"Lepro+"` or starting with `"Lepro "` / containing `"lepro"`
+     * 3. Known Lepro package name match
+     */
+    internal fun selectLeproPackage(installedLaunchables: List<Pair<String, String>>): String? {
+        if (installedLaunchables.isEmpty()) return null
+        fun norm(s: String) = s.trim().lowercase(Locale.UK)
+
+        installedLaunchables.firstOrNull { (_, label) -> norm(label) == "lepro" }
+            ?.let { return it.first }
+        installedLaunchables.firstOrNull { (_, label) -> norm(label) == "lepro+" }
+            ?.let { return it.first }
+        installedLaunchables.firstOrNull { (_, label) ->
+            val n = norm(label)
+            n.startsWith("lepro ") || n.contains("lepro")
+        }?.let { return it.first }
+        installedLaunchables.firstOrNull { (pkg, _) ->
+            val p = norm(pkg)
+            p in FALLBACK_LEPRO_PACKAGES || p.contains("lepro")
+        }?.let { return it.first }
+        return null
+    }
+
+    /**
+     * Resolves and launches the installed "Lepro" app via [PackageManager.getLaunchIntentForPackage]
+     * with [Intent.FLAG_ACTIVITY_NEW_TASK] and [Intent.FLAG_ACTIVITY_CLEAR_TOP].
+     * Never throws; returns a clear human-readable status message if missing or blocked by Android.
+     */
+    suspend fun launchLeproApp(context: Context): LeproLaunchResult {
+        val pm = context.packageManager
+        val resolvedPkg: String? = runCatching {
+            val launcherQuery = Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_LAUNCHER)
+            val activities = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                pm.queryIntentActivities(launcherQuery, PackageManager.ResolveInfoFlags.of(0L))
+            } else {
+                @Suppress("DEPRECATION")
+                pm.queryIntentActivities(launcherQuery, 0)
+            }
+            val launchables = activities.mapNotNull { info ->
+                val pkg = info.activityInfo?.packageName?.trim().orEmpty()
+                if (pkg.isBlank() || pkg == context.packageName) return@mapNotNull null
+                val label = runCatching { info.loadLabel(pm)?.toString().orEmpty() }.getOrDefault("")
+                pkg to label
+            }
+            selectLeproPackage(launchables)
+        }.getOrNull()
+
+        val launchIntent: Pair<String, Intent>? = buildList {
+            if (!resolvedPkg.isNullOrBlank()) add(resolvedPkg)
+            addAll(FALLBACK_LEPRO_PACKAGES)
+        }.distinct().firstNotNullOfOrNull { pkg ->
+            runCatching { pm.getLaunchIntentForPackage(pkg) }.getOrNull()?.let { intent ->
+                pkg to intent
+            }
+        }
+
+        if (launchIntent == null) {
+            return LeproLaunchResult(
+                launched = false,
+                statusMessage = "Lepro app not found on this phone",
+            )
+        }
+
+        val (pkgName, intent) = launchIntent
+        intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP)
+
+        return withContext(Dispatchers.Main.immediate) {
+            try {
+                context.startActivity(intent)
+                Log.d(TAG, "Launched Lepro app ($pkgName) at end of Cinema Mode")
+                LeproLaunchResult(
+                    launched = true,
+                    statusMessage = "Opened Lepro",
+                    resolvedPackage = pkgName,
+                )
+            } catch (e: ActivityNotFoundException) {
+                Log.w(TAG, "Lepro launch activity not found ($pkgName): ${e.message}")
+                LeproLaunchResult(
+                    launched = false,
+                    statusMessage = "Lepro app could not be opened (not found)",
+                    resolvedPackage = pkgName,
+                )
+            } catch (e: SecurityException) {
+                Log.w(TAG, "Android blocked launching Lepro ($pkgName): ${e.message}")
+                LeproLaunchResult(
+                    launched = false,
+                    statusMessage = "Lepro launch blocked by Android background restriction",
+                    resolvedPackage = pkgName,
+                )
+            } catch (e: Exception) {
+                Log.w(TAG, "Failed to launch Lepro ($pkgName): ${e.message}")
+                LeproLaunchResult(
+                    launched = false,
+                    statusMessage = "Couldn't open Lepro (${e.message?.take(48) ?: "launch blocked"})",
+                    resolvedPackage = pkgName,
+                )
+            }
         }
     }
 

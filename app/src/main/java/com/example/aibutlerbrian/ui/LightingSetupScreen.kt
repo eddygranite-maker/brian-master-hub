@@ -2435,6 +2435,33 @@ private fun CinemaMacroSetupCard(
                     ) { Text("+", fontWeight = FontWeight.Bold) }
                 }
             }
+
+            HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween,
+            ) {
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                        text = "Open Lepro app on Cinema Mode",
+                        style = MaterialTheme.typography.bodySmall,
+                        fontWeight = FontWeight.SemiBold,
+                    )
+                    Text(
+                        text = "Launches Lepro after TV, IR, and lighting steps finish (never on Goodnight).",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
+                Switch(
+                    checked = config.openLeproApp,
+                    onCheckedChange = { enabled ->
+                        onUpdateConfig(config.copy(openLeproApp = enabled))
+                    },
+                )
+            }
         }
     }
 }

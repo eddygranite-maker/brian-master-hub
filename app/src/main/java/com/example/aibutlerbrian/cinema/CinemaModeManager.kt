@@ -4,6 +4,8 @@ import android.content.Context
 import com.example.aibutlerbrian.androidtv.AndroidTvKey
 import com.example.aibutlerbrian.lepro.LeproCloudClient
 import com.example.aibutlerbrian.lepro.LeproPrefs
+import com.example.aibutlerbrian.macros.MacroPrefs
+import com.example.aibutlerbrian.macros.MacroRunner
 import com.example.aibutlerbrian.tuya.LightingRoom
 import com.example.aibutlerbrian.tuya.TuyaCloudClient
 import com.example.aibutlerbrian.tuya.TuyaDevice
@@ -81,7 +83,13 @@ object CinemaModeManager {
             }
         }
 
-        val summary = responses.joinToString(" • ").ifBlank { "Cinema Mode active." }
+        val allResponses = responses.toMutableList()
+        if (MacroPrefs.loadCinemaConfig(appContext).openLeproApp) {
+            val leproLaunch = MacroRunner.launchLeproApp(context)
+            allResponses.add(leproLaunch.statusMessage)
+        }
+
+        val summary = allResponses.joinToString(" • ").ifBlank { "Cinema Mode active." }
         _state.value = CinemaState(
             phase = CinemaPhase.ACTIVE,
             isRunning = false,

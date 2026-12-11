@@ -56,6 +56,16 @@
         <package android:name="com.google.android.apps.chromecast.app" />
         <package android:name="com.amazon.mShop.android.shopping" />
         <package android:name="svarzee.android.apps.adb_mouse" />
+        <package android:name="com.lepro.smart" />
+        <package android:name="com.lepro.light" />
+        <package android:name="com.lepro.lampux" />
+        <package android:name="com.lepro.home" />
+        <package android:name="com.lepro.app" />
+        <package android:name="com.lepro.ai" />
+        <package android:name="com.lepro.iot" />
+        <package android:name="com.lepro.leproplus" />
+        <package android:name="com.innovation.lepro" />
+        <package android:name="com.lepro.smartlife" />
     </queries>
 
     <application
