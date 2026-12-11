@@ -12,12 +12,15 @@ import com.example.aibutlerbrian.cinema.CinemaBangPrefs
 import com.example.aibutlerbrian.cinema.CinemaBangService
 import com.example.aibutlerbrian.cinema.CinemaPrefs
 import com.example.aibutlerbrian.lepro.LeproCloudClient
+import com.example.aibutlerbrian.lepro.LeproDevice
 import com.example.aibutlerbrian.lepro.LeproPrefs
 import com.example.aibutlerbrian.lighting.LightingSceneStore
 import com.example.aibutlerbrian.lighting.SpotlightPreset
 import com.example.aibutlerbrian.tuya.LightingRoom
 import com.example.aibutlerbrian.tuya.TuyaCloudClient
+import com.example.aibutlerbrian.tuya.TuyaDevice
 import com.example.aibutlerbrian.tuya.TuyaPrefs
+import com.example.aibutlerbrian.tuya.TuyaScene
 import com.example.aibutlerbrian.ui.TvRemoteManager
 import com.example.aibutlerbrian.ui.loadSelectedTvRoom
 import com.example.aibutlerbrian.voice.GeminiLiveTools
@@ -54,6 +57,80 @@ enum class MacroType(val key: String, val label: String) {
         }
     }
 }
+
+enum class CinemaPreset(
+    val id: String,
+    val label: String,
+    val colorName: String,
+    val hsv: Triple<Int, Int, Int>, // Hue (0-360), Tuya Sat (0-1000), Tuya Val (0-1000)
+    val flashTarget: String = "big_lamp",
+    val bigLampFlashEnabled: Boolean = true,
+    val littleLampFlashAutoStart: Boolean = false,
+) {
+    HORROR(
+        id = "horror",
+        label = "Horror",
+        colorName = "Red",
+        hsv = Triple(0, 1000, 1000),
+    ),
+    DOCS(
+        id = "docs",
+        label = "Docs",
+        colorName = "Blue",
+        hsv = Triple(240, 1000, 1000),
+    ),
+    WILDLIFE(
+        id = "wildlife",
+        label = "Wildlife",
+        colorName = "Green",
+        hsv = Triple(120, 1000, 1000),
+    );
+
+    val spotlightPreset: SpotlightPreset
+        get() = when (this) {
+            HORROR -> SpotlightPreset.RED
+            DOCS -> SpotlightPreset.BLUE
+            WILDLIFE -> SpotlightPreset.GREEN
+        }
+
+    val swatchHex: Long
+        get() = when (this) {
+            HORROR -> 0xFFE24C4BL
+            DOCS -> 0xFF3B82F6L
+            WILDLIFE -> 0xFF22C55EL
+        }
+
+    val brightnessPercent: Int
+        get() = (hsv.third / 10).coerceIn(1, 100)
+
+    companion object {
+        fun fromId(id: String?): CinemaPreset? =
+            entries.firstOrNull { it.id.equals(id?.trim(), ignoreCase = true) }
+
+        fun fromName(raw: String): CinemaPreset? {
+            val norm = raw.trim().lowercase(Locale.UK)
+            return when {
+                norm in setOf("horror", "scary", "red") || norm.contains("horror") -> HORROR
+                norm in setOf("docs", "doc", "documentary", "documentaries", "blue") || norm.contains("doc") -> DOCS
+                norm in setOf("wildlife", "nature", "green") || norm.contains("wildlife") -> WILDLIFE
+                else -> null
+            }
+        }
+    }
+}
+
+enum class CinemaPresetLightTarget(val key: String, val label: String) {
+    BIG("big_lamp", "Big"),
+    LITTLE("little_lamp", "Little"),
+    BROTHERS("brothers", "Brothers"),
+}
+
+data class ActiveCinemaPresetState(
+    val preset: CinemaPreset? = null,
+    val flashTarget: String = "big_lamp",
+    val bigLampFlashEnabled: Boolean = true,
+    val littleLampFlashAutoStart: Boolean = false,
+)
 
 enum class CinemaSpotlightMode(val key: String, val label: String, val preset: SpotlightPreset) {
     OFF("off", "Off", SpotlightPreset.OFF),
@@ -94,9 +171,46 @@ object MacroPrefs {
     private const val KEY_CINEMA_LAUNCH_APP = "cinema_launch_app"
     private const val KEY_CINEMA_VOLUME_ADJUST = "cinema_volume_adjust"
     private const val KEY_CINEMA_OPEN_LEPRO_APP = "cinema_open_lepro_app"
+    private const val KEY_ACTIVE_PRESET_ID = "cinema_active_preset_id"
+    private const val KEY_ACTIVE_FLASH_TARGET = "cinema_active_flash_target"
+    private const val KEY_ACTIVE_BIG_LAMP_FLASH = "cinema_active_big_lamp_flash"
+    private const val KEY_ACTIVE_LITTLE_LAMP_FLASH_AUTO = "cinema_active_little_lamp_flash_auto"
 
     private fun prefs(context: Context) =
         context.applicationContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+
+    fun loadActivePresetState(context: Context): ActiveCinemaPresetState {
+        val sp = prefs(context)
+        val preset = CinemaPreset.fromId(sp.getString(KEY_ACTIVE_PRESET_ID, null))
+        return ActiveCinemaPresetState(
+            preset = preset,
+            flashTarget = sp.getString(KEY_ACTIVE_FLASH_TARGET, preset?.flashTarget ?: "big_lamp")
+                .orEmpty()
+                .ifBlank { "big_lamp" },
+            bigLampFlashEnabled = sp.getBoolean(KEY_ACTIVE_BIG_LAMP_FLASH, preset?.bigLampFlashEnabled ?: true),
+            littleLampFlashAutoStart = sp.getBoolean(
+                KEY_ACTIVE_LITTLE_LAMP_FLASH_AUTO,
+                preset?.littleLampFlashAutoStart ?: false,
+            ),
+        )
+    }
+
+    fun saveActivePreset(context: Context, preset: CinemaPreset?): ActiveCinemaPresetState {
+        prefs(context).edit {
+            if (preset == null) {
+                remove(KEY_ACTIVE_PRESET_ID)
+                putString(KEY_ACTIVE_FLASH_TARGET, "big_lamp")
+                putBoolean(KEY_ACTIVE_BIG_LAMP_FLASH, true)
+                putBoolean(KEY_ACTIVE_LITTLE_LAMP_FLASH_AUTO, false)
+            } else {
+                putString(KEY_ACTIVE_PRESET_ID, preset.id)
+                putString(KEY_ACTIVE_FLASH_TARGET, preset.flashTarget)
+                putBoolean(KEY_ACTIVE_BIG_LAMP_FLASH, preset.bigLampFlashEnabled)
+                putBoolean(KEY_ACTIVE_LITTLE_LAMP_FLASH_AUTO, preset.littleLampFlashAutoStart)
+            }
+        }
+        return loadActivePresetState(context)
+    }
 
     fun loadCinemaConfig(context: Context): CinemaMacroConfig {
         val sp = prefs(context)
@@ -247,7 +361,8 @@ object MacroRunner {
             val steps = mutableListOf<String>()
             var anySuccess = false
 
-            // Step 0: Stop Cinema Bang local impact-flash listener if running
+            // Step 0: Clear active genre preset & stop Cinema Bang local impact-flash listener if running
+            MacroPrefs.saveActivePreset(appContext, null)
             if (CinemaBangService.state.value.isRunning) {
                 CinemaBangService.stop(appContext)
                 steps.add("Cinema Bang off")
@@ -275,6 +390,239 @@ object MacroRunner {
                 success = anySuccess,
                 summary = summary,
             )
+        }
+    }
+
+    /**
+     * Runs a Cinema Mode genre preset (Horror -> Red, Docs -> Blue, Wildlife -> Green):
+     * 1. Records the active preset with Big Lamp designated as flash target (`big_lamp`) and
+     *    Little Lamp static (`littleLampFlashAutoStart = false`), stopping Cinema Bang on Little Lamp if active.
+     * 2. Applies the preset's colour across all four targets: Big (`big lamp`), Little (`little lamp`),
+     *    Spots (`spotlights`), and Brothers (`brothers`), gracefully skipping any unmapped or offline target.
+     * 3. Auto-launches the installed "Lepro" app if "Open Lepro app on Cinema Mode" is enabled.
+     */
+    suspend fun runCinemaPreset(
+        context: Context,
+        preset: CinemaPreset,
+    ): MacroRunResult = runMutex.withLock {
+        val appContext = context.applicationContext
+        LightingSceneStore.ensureLoaded(appContext)
+        val macroConfig = MacroPrefs.loadCinemaConfig(appContext)
+        MacroPrefs.saveActivePreset(appContext, preset)
+
+        // Keep Little Lamp on its static preset colour unless explicitly overridden
+        if (!preset.littleLampFlashAutoStart && CinemaBangService.state.value.isRunning) {
+            CinemaBangService.stop(appContext)
+        }
+
+        withContext(Dispatchers.IO) {
+            val steps = mutableListOf<String>()
+            var anySuccess = false
+
+            val tuyaCreds = TuyaPrefs.loadCredentials(appContext)
+            val leproCreds = LeproPrefs.loadCredentials(appContext)
+            val (hue, sat, _) = preset.hsv
+            val brightnessPercent = preset.brightnessPercent
+
+            val (tuyaBulbs, leproBulbs, tuyaScenes) = supervisorScope {
+                val tuyaDevicesDef: Deferred<List<TuyaDevice>>? = if (tuyaCreds.isConfigured) {
+                    async {
+                        runCatching {
+                            tuyaClient.getUserDevices(
+                                credentials = tuyaCreds,
+                                refreshStatuses = false,
+                                fetchFunctions = true,
+                            ).filter { it.isControllableLight && !it.usesInfraredApi && !it.isIrLightDevice }
+                        }.onFailure {
+                            Log.w(TAG, "CinemaPreset(${preset.id}) Tuya discovery failed: ${it.message}")
+                        }.getOrDefault(emptyList())
+                    }
+                } else {
+                    null
+                }
+                val leproDevicesDef: Deferred<List<LeproDevice>>? = if (leproCreds.isConfigured) {
+                    async {
+                        runCatching {
+                            leproClient.getDevices(
+                                context = appContext,
+                                credentials = leproCreds,
+                                queryLiveStates = false,
+                            )
+                        }.onFailure {
+                            Log.w(TAG, "CinemaPreset(${preset.id}) Lepro discovery failed: ${it.message}")
+                        }.getOrDefault(emptyList())
+                    }
+                } else {
+                    null
+                }
+                val tuyaScenesDef: Deferred<List<TuyaScene>>? = if (tuyaCreds.isConfigured) {
+                    async {
+                        runCatching { tuyaClient.getUserScenes(tuyaCreds) }
+                            .getOrDefault(emptyList())
+                    }
+                } else {
+                    null
+                }
+                Triple(
+                    tuyaDevicesDef?.await().orEmpty(),
+                    leproDevicesDef?.await().orEmpty(),
+                    tuyaScenesDef?.await().orEmpty(),
+                )
+            }
+
+            val targetTuya = tuyaBulbs.filter { matchesCinemaPresetTarget(it.name) != null }
+            val targetLepro = leproBulbs.filter { matchesCinemaPresetTarget(it.name) != null }
+            val brothersCoveredBySmartBulb = (targetTuya.map { it.name } + targetLepro.map { it.name })
+                .any { matchesCinemaPresetTarget(it) == CinemaPresetLightTarget.BROTHERS }
+
+            val dispatchOutcomes = supervisorScope {
+                val tuyaJobs = targetTuya.map { dev ->
+                    async {
+                        if (!dev.online) {
+                            "${dev.name} (offline)" to false
+                        } else {
+                            val ok = runCatching {
+                                tuyaClient.setDeviceColor(
+                                    credentials = tuyaCreds,
+                                    device = dev,
+                                    hue = hue,
+                                    saturation = sat,
+                                    brightnessPercent = brightnessPercent,
+                                    colorName = preset.colorName,
+                                    turnOn = true,
+                                )
+                            }.onFailure {
+                                Log.w(TAG, "CinemaPreset(${preset.id}) Tuya '${dev.name}' failed: ${it.message}")
+                            }.isSuccess
+                            dev.name to ok
+                        }
+                    }
+                }
+
+                val leproJobs = targetLepro.map { dev ->
+                    async {
+                        if (!dev.online) {
+                            "${dev.name} (offline)" to false
+                        } else {
+                            val ok = runCatching {
+                                leproClient.setDevicesColor(
+                                    context = appContext,
+                                    credentials = leproCreds,
+                                    deviceIds = listOf(dev.id),
+                                    hue = hue,
+                                    saturation = sat,
+                                    brightnessPercent = brightnessPercent,
+                                    turnOn = true,
+                                )
+                            }.onFailure {
+                                Log.w(TAG, "CinemaPreset(${preset.id}) Lepro '${dev.name}' failed: ${it.message}")
+                            }.isSuccess
+                            dev.name to ok
+                        }
+                    }
+                }
+
+                val spotsJob = async {
+                    val res = LightingSceneStore.triggerSpotlightPreset(
+                        context = appContext,
+                        preset = preset.spotlightPreset,
+                        preloadedScenes = tuyaScenes.takeIf { it.isNotEmpty() },
+                    )
+                    "Spots" to res.isSuccess
+                }
+
+                val brothersSceneJob: Deferred<Pair<String, Boolean>?>? =
+                    if (!brothersCoveredBySmartBulb && tuyaCreds.isConfigured && tuyaScenes.isNotEmpty()) {
+                    async {
+                        val brothersScene = findBrothersTuyaScene(preset, tuyaScenes)
+                        if (brothersScene != null) {
+                            val ok = runCatching {
+                                tuyaClient.triggerScene(tuyaCreds, brothersScene.homeId, brothersScene.id)
+                            }.onFailure {
+                                Log.w(TAG, "CinemaPreset(${preset.id}) Brothers scene failed: ${it.message}")
+                            }.isSuccess
+                            "Brothers" to ok
+                        } else {
+                            null
+                        }
+                    }
+                } else {
+                    null
+                }
+
+                buildList {
+                    addAll(tuyaJobs.awaitAll())
+                    addAll(leproJobs.awaitAll())
+                    add(spotsJob.await())
+                    brothersSceneJob?.await()?.let { add(it) }
+                }
+            }
+
+            val succeededNames = dispatchOutcomes.filter { it.second }.map { it.first }
+            val skippedCount = dispatchOutcomes.count { !it.second }
+            if (succeededNames.isNotEmpty()) {
+                anySuccess = true
+                steps.add("${preset.colorName}: ${succeededNames.joinToString()}")
+            } else {
+                steps.add("${preset.colorName} (no mapped online targets)")
+            }
+            if (skippedCount > 0 && succeededNames.isNotEmpty()) {
+                steps.add("$skippedCount skipped")
+            }
+            if (preset.bigLampFlashEnabled) {
+                steps.add("Flash: Big Lamp")
+            }
+
+            // Auto-launch Lepro app after applying preset colours (if toggle is enabled)
+            if (macroConfig.openLeproApp) {
+                val leproLaunch = launchLeproApp(context)
+                if (leproLaunch.launched) {
+                    anySuccess = true
+                }
+                steps.add(leproLaunch.statusMessage)
+            }
+
+            val summary = "${preset.label} (${preset.colorName}) — ${steps.joinToString(" • ")}"
+            Log.d(TAG, "runCinemaPreset(${preset.id}) completed: success=$anySuccess, summary='$summary'")
+            MacroRunResult(
+                macro = MacroType.CINEMA,
+                success = anySuccess,
+                summary = summary,
+            )
+        }
+    }
+
+    /**
+     * Matches smart bulb device names belonging to the 3 non-IR Cinema preset targets:
+     * Big (`big lamp`), Little (`little lamp`), and Brothers (`brothers`).
+     * (Spots is targeted separately via Tuya Tap-to-Run scenes in `LightingSceneStore`.)
+     */
+    internal fun matchesCinemaPresetTarget(deviceName: String): CinemaPresetLightTarget? {
+        val norm = deviceName
+            .trim()
+            .lowercase(Locale.UK)
+            .replace(Regex("[^a-z0-9\\s]"), " ")
+            .replace(Regex("\\s+"), " ")
+            .trim()
+        if (norm.isEmpty()) return null
+        return when {
+            norm.contains("brother") -> CinemaPresetLightTarget.BROTHERS
+            norm == "big" || norm.contains("big lamp") || norm.startsWith("big ") -> CinemaPresetLightTarget.BIG
+            norm == "little" || norm.contains("little lamp") || norm.startsWith("little ") -> CinemaPresetLightTarget.LITTLE
+            else -> null
+        }
+    }
+
+    /**
+     * Finds a Tuya Tap-to-Run scene matching `"brothers"` + the preset's colour (`red`/`blue`/`green`),
+     * used as a fallback if Brothers is controlled via IR Tap-to-Run rather than a smart bulb.
+     */
+    internal fun findBrothersTuyaScene(preset: CinemaPreset, scenes: List<TuyaScene>): TuyaScene? {
+        if (scenes.isEmpty()) return null
+        val colorWord = preset.colorName.lowercase(Locale.UK)
+        return scenes.firstOrNull { scene ->
+            val norm = scene.name.trim().lowercase(Locale.UK)
+            norm.contains("brother") && norm.contains(colorWord)
         }
     }
 

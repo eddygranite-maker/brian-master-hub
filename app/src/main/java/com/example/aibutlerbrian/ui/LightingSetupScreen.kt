@@ -73,8 +73,10 @@ import com.example.aibutlerbrian.lighting.SpotlightPreset
 import com.example.aibutlerbrian.lighting.SpotlightSceneMapping
 import com.example.aibutlerbrian.lighting.SpotlightShadowState
 import com.example.aibutlerbrian.macros.CinemaMacroConfig
+import com.example.aibutlerbrian.macros.CinemaPreset
 import com.example.aibutlerbrian.macros.CinemaSpotlightMode
 import com.example.aibutlerbrian.macros.MacroPrefs
+import com.example.aibutlerbrian.macros.MacroRunner
 import com.example.aibutlerbrian.tuya.LightingRoom
 import com.example.aibutlerbrian.tuya.TuyaCredentials
 import com.example.aibutlerbrian.tuya.TuyaDevice
@@ -158,6 +160,8 @@ internal fun LightingSetupScreen(
     var isCreatingNewAutomation by remember { mutableStateOf(false) }
     var runningAutomationId by remember { mutableStateOf<String?>(null) }
     var cinemaMacroConfig by remember { mutableStateOf(MacroPrefs.loadCinemaConfig(context)) }
+    var activeCinemaPreset by remember { mutableStateOf(MacroPrefs.loadActivePresetState(context).preset) }
+    var runningCinemaPreset by remember { mutableStateOf<CinemaPreset?>(null) }
     var smartTriggerConfig by remember { mutableStateOf(SmartTriggerManager.loadConfig(context)) }
     var runningSmartTrigger by remember { mutableStateOf<String?>(null) }
 
@@ -928,9 +932,32 @@ internal fun LightingSetupScreen(
                 CinemaMacroSetupCard(
                     config = cinemaMacroConfig,
                     savedScenes = savedScenes,
+                    activePreset = activeCinemaPreset,
+                    runningPreset = runningCinemaPreset,
                     onUpdateConfig = { updated ->
                         cinemaMacroConfig = MacroPrefs.saveCinemaConfig(context, updated)
                         statusBanner = "Saved Cinema Mode macro settings."
+                    },
+                    onRunGenrePreset = { preset ->
+                        if (runningCinemaPreset != null) return@CinemaMacroSetupCard
+                        scope.launch {
+                            runningCinemaPreset = preset
+                            inlineError = null
+                            try {
+                                val res = MacroRunner.runCinemaPreset(context, preset)
+                                activeCinemaPreset = preset
+                                if (res.success) {
+                                    statusBanner = res.summary
+                                    if (anyConfigured) refreshAll()
+                                } else {
+                                    inlineError = res.summary
+                                }
+                            } catch (e: Exception) {
+                                inlineError = e.message ?: "${preset.label} preset failed."
+                            } finally {
+                                runningCinemaPreset = null
+                            }
+                        }
                     },
                 )
             }
@@ -2316,7 +2343,10 @@ private fun TuyaSceneMappingEditorDialog(
 private fun CinemaMacroSetupCard(
     config: CinemaMacroConfig,
     savedScenes: List<SavedLightingScene>,
+    activePreset: CinemaPreset?,
+    runningPreset: CinemaPreset?,
     onUpdateConfig: (CinemaMacroConfig) -> Unit,
+    onRunGenrePreset: (CinemaPreset) -> Unit,
 ) {
     val selectedSceneLabel = savedScenes.firstOrNull { it.id == config.savedSceneId }?.name
         ?: "Dim Living Room Bulbs (default)"
@@ -2438,6 +2468,73 @@ private fun CinemaMacroSetupCard(
 
             HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
 
+            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                Text(
+                    text = "Genre Presets (Big, Little, Spots & Brothers)",
+                    style = MaterialTheme.typography.bodySmall,
+                    fontWeight = FontWeight.SemiBold,
+                )
+                Text(
+                    text = "Designated flash target: Big Lamp • Little Lamp stays static on preset colour.",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    CinemaPreset.entries.forEach { preset ->
+                        val swatch = Color(preset.swatchHex)
+                        val selected = activePreset == preset
+                        val busy = runningPreset == preset
+                        Surface(
+                            modifier = Modifier
+                                .weight(1f)
+                                .clip(RoundedCornerShape(10.dp))
+                                .clickable(enabled = runningPreset == null) { onRunGenrePreset(preset) },
+                            shape = RoundedCornerShape(10.dp),
+                            color = if (selected) swatch.copy(alpha = 0.24f) else swatch.copy(alpha = 0.10f),
+                            border = BorderStroke(
+                                width = if (selected) 1.5.dp else 1.dp,
+                                color = if (selected) swatch else swatch.copy(alpha = 0.45f),
+                            ),
+                        ) {
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(horizontal = 8.dp, vertical = 9.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.Center,
+                            ) {
+                                if (busy) {
+                                    CircularProgressIndicator(
+                                        modifier = Modifier.size(12.dp),
+                                        strokeWidth = 2.dp,
+                                        color = swatch,
+                                    )
+                                } else {
+                                    Box(
+                                        modifier = Modifier
+                                            .size(9.dp)
+                                            .clip(CircleShape)
+                                            .background(swatch),
+                                    )
+                                }
+                                Spacer(modifier = Modifier.width(5.dp))
+                                Text(
+                                    text = "${preset.label}",
+                                    style = MaterialTheme.typography.labelMedium,
+                                    fontWeight = FontWeight.Bold,
+                                    maxLines = 1,
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+
+            HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 verticalAlignment = Alignment.CenterVertically,
@@ -2450,7 +2547,7 @@ private fun CinemaMacroSetupCard(
                         fontWeight = FontWeight.SemiBold,
                     )
                     Text(
-                        text = "Launches Lepro after TV, IR, and lighting steps finish (never on Goodnight).",
+                        text = "Launches Lepro after Cinema Mode or Horror/Docs/Wildlife presets finish (never on Goodnight).",
                         style = MaterialTheme.typography.labelSmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )

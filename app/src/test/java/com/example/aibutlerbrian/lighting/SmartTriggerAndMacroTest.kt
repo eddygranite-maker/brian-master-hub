@@ -1,8 +1,12 @@
 package com.example.aibutlerbrian.lighting
 
+import com.example.aibutlerbrian.cinema.CinemaBangConfig
 import com.example.aibutlerbrian.macros.CinemaMacroConfig
+import com.example.aibutlerbrian.macros.CinemaPreset
+import com.example.aibutlerbrian.macros.CinemaPresetLightTarget
 import com.example.aibutlerbrian.macros.MacroRunner
 import com.example.aibutlerbrian.macros.MacroType
+import com.example.aibutlerbrian.tuya.TuyaScene
 import java.time.ZoneId
 import java.time.ZonedDateTime
 import org.junit.Assert.assertEquals
@@ -111,5 +115,45 @@ class SmartTriggerAndMacroTest {
         assertEquals("com.lepro.lampux", MacroRunner.selectLeproPackage(packageFallback))
 
         assertNull(MacroRunner.selectLeproPackage(listOf("com.netflix.mediaclient" to "Netflix")))
+    }
+
+    @Test
+    fun cinemaPresets_defineHorrorDocsWildlifeColorsAndBigLampFlashTarget() {
+        assertEquals("Red", CinemaPreset.HORROR.colorName)
+        assertEquals(Triple(0, 1000, 1000), CinemaPreset.HORROR.hsv)
+        assertEquals(SpotlightPreset.RED, CinemaPreset.HORROR.spotlightPreset)
+
+        assertEquals("Blue", CinemaPreset.DOCS.colorName)
+        assertEquals(Triple(240, 1000, 1000), CinemaPreset.DOCS.hsv)
+        assertEquals(SpotlightPreset.BLUE, CinemaPreset.DOCS.spotlightPreset)
+
+        assertEquals("Green", CinemaPreset.WILDLIFE.colorName)
+        assertEquals(Triple(120, 1000, 1000), CinemaPreset.WILDLIFE.hsv)
+        assertEquals(SpotlightPreset.GREEN, CinemaPreset.WILDLIFE.spotlightPreset)
+
+        CinemaPreset.entries.forEach { preset ->
+            assertEquals("big_lamp", preset.flashTarget)
+            assertTrue(preset.bigLampFlashEnabled)
+            assertFalse(preset.littleLampFlashAutoStart)
+        }
+        assertFalse(CinemaBangConfig().autoStartWithCinemaMode)
+    }
+
+    @Test
+    fun cinemaPresetTargets_matchBigLittleAndBrothersAndBrothersScenes() {
+        assertEquals(CinemaPresetLightTarget.BIG, MacroRunner.matchesCinemaPresetTarget("Big Lamp"))
+        assertEquals(CinemaPresetLightTarget.LITTLE, MacroRunner.matchesCinemaPresetTarget("Little Lamp"))
+        assertEquals(CinemaPresetLightTarget.BROTHERS, MacroRunner.matchesCinemaPresetTarget("Brothers"))
+        assertNull(MacroRunner.matchesCinemaPresetTarget("Bedside Light"))
+
+        val scenes = listOf(
+            TuyaScene(id = "s1", homeId = "h1", name = "Spots to red"),
+            TuyaScene(id = "b1", homeId = "h1", name = "Brothers Red"),
+            TuyaScene(id = "b2", homeId = "h1", name = "Brothers Blue"),
+            TuyaScene(id = "b3", homeId = "h1", name = "Brothers Green"),
+        )
+        assertEquals("b1", MacroRunner.findBrothersTuyaScene(CinemaPreset.HORROR, scenes)?.id)
+        assertEquals("b2", MacroRunner.findBrothersTuyaScene(CinemaPreset.DOCS, scenes)?.id)
+        assertEquals("b3", MacroRunner.findBrothersTuyaScene(CinemaPreset.WILDLIFE, scenes)?.id)
     }
 }

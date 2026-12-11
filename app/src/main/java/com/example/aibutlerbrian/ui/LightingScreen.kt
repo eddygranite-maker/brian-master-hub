@@ -75,6 +75,7 @@ import com.example.aibutlerbrian.lighting.LightingSceneStore
 import com.example.aibutlerbrian.lighting.SavedLightingScene
 import com.example.aibutlerbrian.lighting.SpotlightPreset
 import com.example.aibutlerbrian.lighting.SpotlightShadowState
+import com.example.aibutlerbrian.macros.CinemaPreset
 import com.example.aibutlerbrian.macros.MacroPrefs
 import com.example.aibutlerbrian.macros.MacroRunner
 import com.example.aibutlerbrian.macros.MacroType
@@ -159,6 +160,10 @@ internal fun LightingScreen(
     var isRefreshing by remember { mutableStateOf(false) }
     var isBulkCommandRunning by remember { mutableStateOf(false) }
     var runningMacro by remember { mutableStateOf<MacroType?>(null) }
+    var runningCinemaPreset by remember { mutableStateOf<CinemaPreset?>(null) }
+    var activeCinemaPreset by remember {
+        mutableStateOf(MacroPrefs.loadActivePresetState(context).preset)
+    }
     var activatingSceneId by remember { mutableStateOf<String?>(null) }
     var busyTuyaDeviceIds by remember { mutableStateOf<Set<String>>(emptySet()) }
     var busyLeproDeviceIds by remember { mutableStateOf<Set<String>>(emptySet()) }
@@ -471,7 +476,7 @@ internal fun LightingScreen(
     }
 
     fun runRoomMacro(type: MacroType) {
-        if (runningMacro != null || isBulkCommandRunning) return
+        if (runningMacro != null || runningCinemaPreset != null || isBulkCommandRunning) return
         scope.launch {
             runningMacro = type
             inlineError = null
@@ -480,6 +485,9 @@ internal fun LightingScreen(
                 val res = when (type) {
                     MacroType.CINEMA -> MacroRunner.runCinemaMode(context)
                     MacroType.GOODNIGHT -> MacroRunner.runGoodnightMode(context)
+                }
+                if (type == MacroType.GOODNIGHT) {
+                    activeCinemaPreset = null
                 }
                 if (res.success) {
                     statusBanner = res.summary
@@ -491,6 +499,29 @@ internal fun LightingScreen(
                 inlineError = e.message ?: "${type.label} failed."
             } finally {
                 runningMacro = null
+            }
+        }
+    }
+
+    fun runGenrePreset(preset: CinemaPreset) {
+        if (runningMacro != null || runningCinemaPreset != null || isBulkCommandRunning) return
+        scope.launch {
+            runningCinemaPreset = preset
+            inlineError = null
+            statusBanner = null
+            try {
+                val res = MacroRunner.runCinemaPreset(context, preset)
+                activeCinemaPreset = preset
+                if (res.success) {
+                    statusBanner = res.summary
+                    if (anyConfigured) refreshAll()
+                } else {
+                    inlineError = res.summary
+                }
+            } catch (e: Exception) {
+                inlineError = e.message ?: "${preset.label} preset failed."
+            } finally {
+                runningCinemaPreset = null
             }
         }
     }
@@ -699,7 +730,7 @@ internal fun LightingScreen(
                             subtitle = cinemaSubtitle,
                             accent = BulbOnGold,
                             isRunning = runningMacro == MacroType.CINEMA,
-                            enabled = runningMacro == null && !isBulkCommandRunning,
+                            enabled = runningMacro == null && runningCinemaPreset == null && !isBulkCommandRunning,
                             onClick = { runRoomMacro(MacroType.CINEMA) },
                             modifier = Modifier.weight(1f),
                         )
@@ -714,13 +745,128 @@ internal fun LightingScreen(
                             modifier = Modifier.weight(1f),
                         )
                     }
+
+                    // Cinema Genre Presets: Horror (Red), Docs (Blue), Wildlife (Green)
+                    Card(
+                        modifier = Modifier.fillMaxWidth(),
+                        shape = RoundedCornerShape(16.dp),
+                        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+                        border = BorderStroke(
+                            1.dp,
+                            activeCinemaPreset?.let { Color(it.swatchHex).copy(alpha = 0.7f) }
+                                ?: MaterialTheme.colorScheme.outlineVariant,
+                        ),
+                    ) {
+                        Column(
+                            modifier = Modifier.padding(12.dp),
+                            verticalArrangement = Arrangement.spacedBy(8.dp),
+                        ) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                            ) {
+                                Text(
+                                    text = "Cinema Genre Presets",
+                                    style = MaterialTheme.typography.titleSmall,
+                                    fontWeight = FontWeight.Bold,
+                                )
+                                Text(
+                                    text = if (cinemaCfg.openLeproApp) {
+                                        "Flash: Big Lamp • Opens Lepro"
+                                    } else {
+                                        "Flash: Big Lamp"
+                                    },
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                            }
+
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            ) {
+                                CinemaPreset.entries.forEach { preset ->
+                                    val swatch = Color(preset.swatchHex)
+                                    val isSelected = activeCinemaPreset == preset
+                                    val isBusy = runningCinemaPreset == preset
+                                    val canTap = runningMacro == null && runningCinemaPreset == null && !isBulkCommandRunning
+                                    Surface(
+                                        modifier = Modifier
+                                            .weight(1f)
+                                            .clip(RoundedCornerShape(12.dp))
+                                            .clickable(enabled = canTap) { runGenrePreset(preset) },
+                                        shape = RoundedCornerShape(12.dp),
+                                        color = if (isSelected) {
+                                            swatch.copy(alpha = 0.24f)
+                                        } else {
+                                            swatch.copy(alpha = 0.10f)
+                                        },
+                                        border = BorderStroke(
+                                            width = if (isSelected) 1.6.dp else 1.dp,
+                                            color = if (isSelected) swatch else swatch.copy(alpha = 0.45f),
+                                        ),
+                                    ) {
+                                        Column(
+                                            modifier = Modifier
+                                                .fillMaxWidth()
+                                                .padding(horizontal = 8.dp, vertical = 10.dp),
+                                            horizontalAlignment = Alignment.CenterHorizontally,
+                                            verticalArrangement = Arrangement.spacedBy(3.dp),
+                                        ) {
+                                            Row(
+                                                verticalAlignment = Alignment.CenterVertically,
+                                                horizontalArrangement = Arrangement.spacedBy(5.dp),
+                                            ) {
+                                                if (isBusy) {
+                                                    CircularProgressIndicator(
+                                                        modifier = Modifier.size(12.dp),
+                                                        strokeWidth = 2.dp,
+                                                        color = swatch,
+                                                    )
+                                                } else {
+                                                    Box(
+                                                        modifier = Modifier
+                                                            .size(10.dp)
+                                                            .clip(CircleShape)
+                                                            .background(swatch),
+                                                    )
+                                                }
+                                                Text(
+                                                    text = preset.label,
+                                                    style = MaterialTheme.typography.labelLarge,
+                                                    fontWeight = FontWeight.Bold,
+                                                    maxLines = 1,
+                                                )
+                                            }
+                                            Text(
+                                                text = preset.colorName,
+                                                style = MaterialTheme.typography.labelSmall,
+                                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                                maxLines = 1,
+                                            )
+                                        }
+                                    }
+                                }
+                            }
+
+                            Text(
+                                text = "Targets Big, Little (static), Spots & Brothers",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                        }
+                    }
+
                     MacroModeTileCard(
                         icon = "🌙",
                         title = "Goodnight",
                         subtitle = "All lights & spots off • TV off • Stops Cinema Bang",
                         accent = MaterialTheme.colorScheme.primary,
                         isRunning = runningMacro == MacroType.GOODNIGHT,
-                        enabled = runningMacro == null && !isBulkCommandRunning,
+                        enabled = runningMacro == null && runningCinemaPreset == null && !isBulkCommandRunning,
                         onClick = { runRoomMacro(MacroType.GOODNIGHT) },
                         modifier = Modifier.fillMaxWidth(),
                     )
