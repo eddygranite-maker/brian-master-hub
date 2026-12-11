@@ -190,6 +190,11 @@ class GeminiLiveToolsTest {
         assertEquals(172, RemoteKeyCode.GUIDE.wire)
         assertEquals(RemoteKeyCode.TV, AndroidTvKey.Tv.wire)
         assertEquals(RemoteKeyCode.GUIDE, AndroidTvKey.Guide.wire)
+        assertEquals(1_200L, RemoteMessage.KeyInject.TV_GUIDE_STEP_DELAY_MS)
+        assertEquals(
+            listOf(RemoteKeyCode.TV, RemoteKeyCode.GUIDE),
+            RemoteMessage.KeyInject.openTvGuideSequence().map { it.keyCode },
+        )
         assertEquals("app://com.tcl.tv/epg", RemoteMessage.AppLinkLaunchRequest.TCL_EPG_DEEP_LINK)
         assertNull(GeminiLiveTools.parseTvControlAction("teleport"))
     }

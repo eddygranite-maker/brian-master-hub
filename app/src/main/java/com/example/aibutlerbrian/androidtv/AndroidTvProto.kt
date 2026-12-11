@@ -637,11 +637,21 @@ sealed class RemoteMessage {
             fun sleep(): KeyInject =
                 KeyInject(RemoteKeyCode.SLEEP, RemoteDirection.SHORT)
 
+            const val TV_GUIDE_STEP_DELAY_MS = 1_200L
+
             fun tv(): KeyInject =
                 KeyInject(RemoteKeyCode.TV, RemoteDirection.SHORT)
 
             fun guide(): KeyInject =
                 KeyInject(RemoteKeyCode.GUIDE, RemoteDirection.SHORT)
+
+            /**
+             * 2-step TCL full Programme Guide sequence:
+             * 1. `KEYCODE_TV` (170) to bring the Live TV tuner to the foreground.
+             * 2. Wait [TV_GUIDE_STEP_DELAY_MS] (1200ms).
+             * 3. `KEYCODE_GUIDE` (172) to open the full Programme Guide grid.
+             */
+            fun openTvGuideSequence(): List<KeyInject> = listOf(tv(), guide())
 
             fun powerLongPressSequence(): List<KeyInject> = listOf(
                 KeyInject(RemoteKeyCode.POWER, RemoteDirection.START_LONG),

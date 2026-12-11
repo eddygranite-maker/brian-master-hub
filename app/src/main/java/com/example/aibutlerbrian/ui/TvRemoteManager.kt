@@ -18,6 +18,7 @@ import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
 
 internal const val TV_PREFS_NAME = "brian_tv_remote"
@@ -219,41 +220,17 @@ internal object TvRemoteManager {
     }
 
     /**
-     * Opens the TV Guide / EPG on the active Android TV / TCL TV:
-     * sends `KEYCODE_TV` (170 — matching the TCL TV-with-antennas button) first,
-     * with `KEYCODE_GUIDE` (172) and the TCL EPG deep-link (`app://com.tcl.tv/epg`)
-     * ready as fallbacks if the primary send fails or a fallback is requested.
+     * Opens the full TCL Programme Guide (EPG) via the 2-step sequence on a background coroutine:
+     * 1. Send `KEYCODE_TV` (170) to bring the TCL Live TV tuner to the foreground.
+     * 2. Wait 1200ms.
+     * 3. Send `KEYCODE_GUIDE` (172) to open the full Programme Guide grid.
      */
-    suspend fun openTvGuide(
-        context: Context,
-        preferGuideKey: Boolean = false,
-        fallbackToDeepLink: Boolean = true,
-    ): Result<String> {
-        val remote = ensureConnected(context).getOrElse { return Result.failure(it) }
-        val primaryKey = if (preferGuideKey) AndroidTvKey.Guide else AndroidTvKey.Tv
-        val secondaryKey = if (preferGuideKey) AndroidTvKey.Tv else AndroidTvKey.Guide
-
-        val primaryAttempt = runCatching {
-            remote.sendKey(primaryKey)
-            "Opened TV Guide (${primaryKey.wire.wire}) on ${remote.device.name}."
+    suspend fun openTvGuide(context: Context): Result<String> = withContext(Dispatchers.IO) {
+        val remote = ensureConnected(context).getOrElse { return@withContext Result.failure(it) }
+        runCatching {
+            remote.openTvGuide()
+            "Opened the TV guide on ${remote.device.name}."
         }
-        if (primaryAttempt.isSuccess) return primaryAttempt
-
-        val secondaryAttempt = runCatching {
-            remote.sendKey(secondaryKey)
-            "Opened TV Guide (${secondaryKey.wire.wire}) on ${remote.device.name}."
-        }
-        if (secondaryAttempt.isSuccess) return secondaryAttempt
-
-        if (fallbackToDeepLink) {
-            val deepLinkAttempt = runCatching {
-                remote.launchApp(RemoteMessage.AppLinkLaunchRequest.TCL_EPG_DEEP_LINK)
-                "Opened TV Guide (${RemoteMessage.AppLinkLaunchRequest.TCL_EPG_DEEP_LINK}) on ${remote.device.name}."
-            }
-            if (deepLinkAttempt.isSuccess) return deepLinkAttempt
-        }
-
-        return primaryAttempt
     }
 
     suspend fun sendKeysOnTv(

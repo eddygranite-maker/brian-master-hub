@@ -20,6 +20,7 @@ import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -258,6 +259,28 @@ fun TvRemoteScreen(
         }
     }
 
+    fun sendTvGuide() {
+        val activeRemote = remote
+        if (activeRemote == null) {
+            showSettingsSheet = true
+            Toast.makeText(context, "Configure TV IP in Settings (⚙) first.", Toast.LENGTH_SHORT).show()
+            return
+        }
+        scope.launch {
+            val result = TvRemoteManager.openTvGuide(context)
+            result.onFailure {
+                if (!activeRemote.isPaired) {
+                    showSettingsSheet = true
+                }
+                Toast.makeText(
+                    context,
+                    it.message ?: "TV Guide command failed",
+                    Toast.LENGTH_SHORT
+                ).show()
+            }
+        }
+    }
+
     fun sendTvChannelStep(up: Boolean) {
         val activeRemote = remote
         if (activeRemote == null) {
@@ -330,8 +353,8 @@ fun TvRemoteScreen(
                     colors = listOf(RemoteBodyTop, RemoteBodyBottom)
                 )
             )
-            .padding(horizontal = 16.dp, vertical = 10.dp),
-        verticalArrangement = Arrangement.spacedBy(10.dp)
+            .padding(horizontal = 16.dp, vertical = 8.dp),
+        verticalArrangement = Arrangement.spacedBy(8.dp)
     ) {
         // 1. Top bar: Settings gear (left) | TV name + live green/red status dot (center) | Red Power (right)
         Row(
@@ -460,76 +483,11 @@ fun TvRemoteScreen(
             )
         }
 
-        // 2b. Quick Guide row: TV Guide (KEYCODE_TV = 170) & EPG (KEYCODE_GUIDE = 172)
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.spacedBy(10.dp),
-            verticalAlignment = Alignment.CenterVertically
-        ) {
-            Surface(
-                onClick = { sendTvKey(AndroidTvKey.Tv, "TV Guide (170)") },
-                modifier = Modifier.weight(1f),
-                shape = RoundedCornerShape(14.dp),
-                color = RemoteButtonElevated,
-                border = BorderStroke(1.dp, RemoteAccent.copy(alpha = 0.45f))
-            ) {
-                Row(
-                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 9.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.Center
-                ) {
-                    Text(
-                        text = "📺 TV Guide",
-                        color = RemoteTextPrimary,
-                        fontSize = 13.sp,
-                        fontWeight = FontWeight.SemiBold,
-                        maxLines = 1
-                    )
-                    Spacer(modifier = Modifier.width(6.dp))
-                    Text(
-                        text = "170",
-                        color = RemoteAccent,
-                        fontSize = 11.sp,
-                        fontWeight = FontWeight.Bold,
-                        maxLines = 1
-                    )
-                }
-            }
-            Surface(
-                onClick = { sendTvKey(AndroidTvKey.Guide, "EPG (172)") },
-                modifier = Modifier.weight(1f),
-                shape = RoundedCornerShape(14.dp),
-                color = RemoteButtonBg,
-                border = BorderStroke(1.dp, Color.White.copy(alpha = 0.14f))
-            ) {
-                Row(
-                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 9.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.Center
-                ) {
-                    Text(
-                        text = "📋 EPG",
-                        color = RemoteTextPrimary,
-                        fontSize = 13.sp,
-                        fontWeight = FontWeight.SemiBold,
-                        maxLines = 1
-                    )
-                    Spacer(modifier = Modifier.width(6.dp))
-                    Text(
-                        text = "172",
-                        color = RemoteTextMuted,
-                        fontSize = 11.sp,
-                        fontWeight = FontWeight.Bold,
-                        maxLines = 1
-                    )
-                }
-            }
-        }
-
-        // 3. Center area: HorizontalPager with 3 pages (D-Pad, Numpad, Mouse) + selectable tab strip
+        // 3. Center area: HorizontalPager with 3 pages (D-Pad, Numpad, Mouse) + compact tab/Guide strip
         Column(
             modifier = Modifier
                 .weight(1f)
+                .heightIn(min = 216.dp)
                 .fillMaxWidth(),
             horizontalAlignment = Alignment.CenterHorizontally,
             verticalArrangement = Arrangement.Center
@@ -539,6 +497,7 @@ fun TvRemoteScreen(
                 userScrollEnabled = pagerState.currentPage != 2,
                 modifier = Modifier
                     .weight(1f)
+                    .heightIn(min = 180.dp)
                     .fillMaxWidth()
             ) { page ->
                 when (page) {
@@ -587,9 +546,9 @@ fun TvRemoteScreen(
 
             Spacer(modifier = Modifier.height(6.dp))
 
-            // 3-panel tab strip (D-Pad | Numpad | Mouse)
+            // 3-panel tab strip (D-Pad | Numpad | Mouse) + compact Guide button (2-step 170 → 172)
             Row(
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 val pageLabels = listOf("D-Pad", "Numpad", "Mouse")
@@ -606,12 +565,28 @@ fun TvRemoteScreen(
                     ) {
                         Text(
                             text = tabLabel,
-                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 4.dp),
+                            modifier = Modifier.padding(horizontal = 11.dp, vertical = 4.dp),
                             color = if (selected) RemoteAccent else RemoteTextMuted,
                             fontSize = 11.sp,
-                            fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium
+                            fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
+                            maxLines = 1
                         )
                     }
+                }
+                Surface(
+                    onClick = { sendTvGuide() },
+                    shape = RoundedCornerShape(999.dp),
+                    color = RemoteButtonElevated,
+                    border = BorderStroke(1.dp, RemoteAccent.copy(alpha = 0.65f))
+                ) {
+                    Text(
+                        text = "📺 Guide",
+                        modifier = Modifier.padding(horizontal = 11.dp, vertical = 4.dp),
+                        color = RemoteTextPrimary,
+                        fontSize = 11.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        maxLines = 1
+                    )
                 }
             }
         }
@@ -620,7 +595,7 @@ fun TvRemoteScreen(
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .height(152.dp),
+                .height(146.dp),
             horizontalArrangement = Arrangement.spacedBy(12.dp),
             verticalAlignment = Alignment.CenterVertically
         ) {
@@ -1240,12 +1215,14 @@ private fun CircularDPadPage(
     onOk: () -> Unit
 ) {
     BoxWithConstraints(
-        modifier = Modifier.fillMaxSize(),
+        modifier = Modifier
+            .fillMaxSize()
+            .padding(vertical = 2.dp),
         contentAlignment = Alignment.Center
     ) {
-        val diameter = minOf(maxWidth, maxHeight, 250.dp).coerceAtLeast(160.dp)
+        val diameter = minOf(maxWidth, maxHeight, 248.dp)
         val okSize = diameter * 0.36f
-        val arrowPadding = diameter * 0.08f
+        val arrowPadding = diameter * 0.06f
 
         Box(
             modifier = Modifier
@@ -1378,16 +1355,17 @@ private fun NumberPadPage(
     Column(
         modifier = Modifier
             .fillMaxSize()
-            .padding(horizontal = 16.dp, vertical = 4.dp),
-        verticalArrangement = Arrangement.spacedBy(8.dp, Alignment.CenterVertically),
+            .padding(horizontal = 14.dp, vertical = 2.dp),
+        verticalArrangement = Arrangement.spacedBy(6.dp, Alignment.CenterVertically),
         horizontalAlignment = Alignment.CenterHorizontally
     ) {
         rows.forEach { rowItems ->
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .weight(1f),
-                horizontalArrangement = Arrangement.spacedBy(10.dp),
+                    .weight(1f)
+                    .heightIn(min = 40.dp),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 rowItems.forEach { (label, key) ->
@@ -1397,7 +1375,7 @@ private fun NumberPadPage(
                         modifier = Modifier
                             .weight(1f)
                             .fillMaxHeight(),
-                        shape = RoundedCornerShape(18.dp),
+                        shape = RoundedCornerShape(16.dp),
                         color = if (isUtility) RemoteButtonElevated else RemoteButtonBg,
                         border = BorderStroke(1.dp, Color.White.copy(alpha = 0.08f))
                     ) {
@@ -1405,9 +1383,10 @@ private fun NumberPadPage(
                             Text(
                                 text = label,
                                 color = if (isUtility) RemoteAccent else RemoteTextPrimary,
-                                fontSize = if (isUtility) 14.sp else 20.sp,
+                                fontSize = if (isUtility) 13.sp else 19.sp,
                                 fontWeight = FontWeight.SemiBold,
-                                textAlign = TextAlign.Center
+                                textAlign = TextAlign.Center,
+                                maxLines = 1
                             )
                         }
                     }

@@ -8,6 +8,7 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.launch
@@ -118,6 +119,17 @@ class AndroidTvRemote(
     }
 
     suspend fun sendKey(key: AndroidTvKey) { session?.sendKey(key) }
+
+    /**
+     * 2-step TCL full Programme Guide sequence:
+     * sends `KEYCODE_TV` (170), waits 1200ms, then sends `KEYCODE_GUIDE` (172).
+     */
+    suspend fun openTvGuide() {
+        val activeSession = session ?: return
+        activeSession.sendKey(AndroidTvKey.Tv)
+        delay(RemoteMessage.KeyInject.TV_GUIDE_STEP_DELAY_MS)
+        activeSession.sendKey(AndroidTvKey.Guide)
+    }
     suspend fun keyDown(key: AndroidTvKey) { session?.keyDown(key) }
     suspend fun keyUp(key: AndroidTvKey) { session?.keyUp(key) }
     suspend fun longPress(key: AndroidTvKey, holdMs: Long = 800L) { session?.longPress(key, holdMs) }
