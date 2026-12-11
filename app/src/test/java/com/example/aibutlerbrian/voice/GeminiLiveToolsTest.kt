@@ -1,5 +1,8 @@
 package com.example.aibutlerbrian.voice
 
+import com.example.aibutlerbrian.androidtv.AndroidTvKey
+import com.example.aibutlerbrian.androidtv.RemoteKeyCode
+import com.example.aibutlerbrian.androidtv.RemoteMessage
 import com.example.aibutlerbrian.lighting.LightingSceneStore
 import com.example.aibutlerbrian.lighting.SavedLightingScene
 import com.example.aibutlerbrian.lighting.SpotlightPreset
@@ -176,6 +179,18 @@ class GeminiLiveToolsTest {
         assertEquals("right", GeminiLiveTools.parseTvControlAction("right"))
         assertEquals("select", GeminiLiveTools.parseTvControlAction("select"))
         assertEquals("select", GeminiLiveTools.parseTvControlAction("ok"))
+        assertEquals("guide", GeminiLiveTools.parseTvControlAction("guide"))
+        assertEquals("guide", GeminiLiveTools.parseTvControlAction("epg"))
+        assertEquals("guide", GeminiLiveTools.parseTvControlAction("tv guide"))
+        assertEquals("live_tv", GeminiLiveTools.parseTvControlAction("live_tv"))
+        assertEquals("live_tv", GeminiLiveTools.parseTvControlAction("live tv"))
+        assertTrue("guide" in GeminiLiveTools.TV_CONTROL_ACTIONS)
+        assertTrue("live_tv" in GeminiLiveTools.TV_CONTROL_ACTIONS)
+        assertEquals(170, RemoteKeyCode.TV.wire)
+        assertEquals(172, RemoteKeyCode.GUIDE.wire)
+        assertEquals(RemoteKeyCode.TV, AndroidTvKey.Tv.wire)
+        assertEquals(RemoteKeyCode.GUIDE, AndroidTvKey.Guide.wire)
+        assertEquals("app://com.tcl.tv/epg", RemoteMessage.AppLinkLaunchRequest.TCL_EPG_DEEP_LINK)
         assertNull(GeminiLiveTools.parseTvControlAction("teleport"))
     }
 

@@ -149,6 +149,8 @@ object GeminiLiveTools {
         "left",
         "right",
         "select",
+        "guide",
+        "live_tv",
     )
 
     private val DEFAULT_SPOTLIGHT_COLORS = listOf(
@@ -314,7 +316,8 @@ object GeminiLiveTools {
                 "2) Use set_spotlight_color to set the IR spotlights to any colour or mode (e.g. red, blue, green, purple, orange, pink, warm white, fade, on, off) via Tuya Tap-to-Run scenes. " +
                 "3) Use activate_lighting_scene (with sceneName) to activate any saved Lighting Snapshot scene or built-in scene (Goodnight, Evening, Films, Cinema Mode). " +
                 "4) Use tv_launch_app (with appName) to launch streaming apps directly on the Living Room TV. " +
-                "5) Use tv_control (with action and optional steps) for TV power, volume up/down (e.g. steps=5), mute, play/pause, home, back, directional navigation (up/down/left/right), and select. " +
+                "5) Use tv_control (with action and optional steps) for TV power, volume up/down (e.g. steps=5), mute, play/pause, home, back, directional navigation (up/down/left/right), select, guide, and live_tv. " +
+                "Map phrases like 'Open the TV guide', 'Show the EPG', 'What's on TV', or 'Switch to Live TV' directly to tv_control(action='guide') (or action='live_tv' if explicitly asking only for Live TV). " +
                 "6) Use run_macro (with macroName='cinema' or 'goodnight') for full-room Cinema Mode or Goodnight routines (lights + spotlights + TV together). " +
                 "7) Use add_shopping_item (with item) when Ed asks to add something to his shopping list. " +
                 "8) Use add_schedule_item (with title and dateTime) when Ed asks to add an appointment, reminder, or task to his Schedule. " +
@@ -643,7 +646,7 @@ object GeminiLiveTools {
                 .put("name", TOOL_TV_CONTROL)
                 .put(
                     "description",
-                    "Control the paired Android TV remote (power, volume up/down with optional step count, mute, play/pause, home, back, directional navigation, select).",
+                    "Control the paired Android TV remote (power, volume up/down with optional step count, mute, play/pause, home, back, directional navigation, select, guide for TV Guide / EPG, live_tv for Live TV).",
                 )
                 .put(
                     "parameters",
@@ -1636,6 +1639,8 @@ object GeminiLiveTools {
                 gapMs = 90L,
             )
             "select" -> TvRemoteManager.sendKeyOnTv(appContext, AndroidTvKey.DPadCenter, "Select")
+            "guide" -> TvRemoteManager.openTvGuide(appContext)
+            "live_tv" -> TvRemoteManager.sendKeyOnTv(appContext, AndroidTvKey.Tv, "Live TV (170)")
             else -> Result.failure(IllegalArgumentException("Unsupported TV action '$action'."))
         }
 
@@ -1655,6 +1660,8 @@ object GeminiLiveTools {
                         if (steps > 1) "Moved $dir $steps times on $roomName" else "Moved $dir on $roomName"
                     }
                     "select" -> "Pressed Select on $roomName"
+                    "guide" -> "Opened the TV guide on $roomName"
+                    "live_tv" -> "Switched to Live TV on $roomName"
                     else -> "Sent $action to $roomName"
                 }
                 success(
@@ -1839,6 +1846,8 @@ object GeminiLiveTools {
             "left", "dpad_left" -> "left"
             "right", "dpad_right" -> "right"
             "select", "ok", "enter", "confirm", "dpad_center" -> "select"
+            "guide", "tv_guide", "epg", "open_guide", "show_guide", "program_guide", "programme_guide", "whats_on" -> "guide"
+            "live_tv", "livetv", "tv", "watch_tv", "broadcast_tv" -> "live_tv"
             else -> null
         }
     }

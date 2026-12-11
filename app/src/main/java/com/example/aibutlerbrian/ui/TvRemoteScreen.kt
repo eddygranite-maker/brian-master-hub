@@ -460,6 +460,72 @@ fun TvRemoteScreen(
             )
         }
 
+        // 2b. Quick Guide row: TV Guide (KEYCODE_TV = 170) & EPG (KEYCODE_GUIDE = 172)
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(10.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Surface(
+                onClick = { sendTvKey(AndroidTvKey.Tv, "TV Guide (170)") },
+                modifier = Modifier.weight(1f),
+                shape = RoundedCornerShape(14.dp),
+                color = RemoteButtonElevated,
+                border = BorderStroke(1.dp, RemoteAccent.copy(alpha = 0.45f))
+            ) {
+                Row(
+                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 9.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.Center
+                ) {
+                    Text(
+                        text = "📺 TV Guide",
+                        color = RemoteTextPrimary,
+                        fontSize = 13.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        maxLines = 1
+                    )
+                    Spacer(modifier = Modifier.width(6.dp))
+                    Text(
+                        text = "170",
+                        color = RemoteAccent,
+                        fontSize = 11.sp,
+                        fontWeight = FontWeight.Bold,
+                        maxLines = 1
+                    )
+                }
+            }
+            Surface(
+                onClick = { sendTvKey(AndroidTvKey.Guide, "EPG (172)") },
+                modifier = Modifier.weight(1f),
+                shape = RoundedCornerShape(14.dp),
+                color = RemoteButtonBg,
+                border = BorderStroke(1.dp, Color.White.copy(alpha = 0.14f))
+            ) {
+                Row(
+                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 9.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.Center
+                ) {
+                    Text(
+                        text = "📋 EPG",
+                        color = RemoteTextPrimary,
+                        fontSize = 13.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        maxLines = 1
+                    )
+                    Spacer(modifier = Modifier.width(6.dp))
+                    Text(
+                        text = "172",
+                        color = RemoteTextMuted,
+                        fontSize = 11.sp,
+                        fontWeight = FontWeight.Bold,
+                        maxLines = 1
+                    )
+                }
+            }
+        }
+
         // 3. Center area: HorizontalPager with 3 pages (D-Pad, Numpad, Mouse) + selectable tab strip
         Column(
             modifier = Modifier

@@ -392,7 +392,7 @@ enum class RemoteKeyCode(val wire: Int) {
     MEDIA_PAUSE(127),
     VOLUME_MUTE(164), INFO(165),
     CHANNEL_UP(166), CHANNEL_DOWN(167),
-    GUIDE(172), BOOKMARK(174), CAPTIONS(175),
+    TV(170), GUIDE(172), BOOKMARK(174), CAPTIONS(175),
     SETTINGS(176), TV_POWER(177), TV_INPUT(178),
     MEDIA_AUDIO_TRACK(222),
     SLEEP(223), WAKEUP(224), PAIRING(225), MEDIA_TOP_MENU(226);
@@ -637,6 +637,12 @@ sealed class RemoteMessage {
             fun sleep(): KeyInject =
                 KeyInject(RemoteKeyCode.SLEEP, RemoteDirection.SHORT)
 
+            fun tv(): KeyInject =
+                KeyInject(RemoteKeyCode.TV, RemoteDirection.SHORT)
+
+            fun guide(): KeyInject =
+                KeyInject(RemoteKeyCode.GUIDE, RemoteDirection.SHORT)
+
             fun powerLongPressSequence(): List<KeyInject> = listOf(
                 KeyInject(RemoteKeyCode.POWER, RemoteDirection.START_LONG),
                 KeyInject(RemoteKeyCode.POWER, RemoteDirection.END_LONG),
@@ -752,6 +758,7 @@ sealed class RemoteMessage {
             const val PRIME_VIDEO_DEEP_LINK = "https://app.primevideo.com"
             const val DISNEY_PLUS_DEEP_LINK = "https://www.disneyplus.com"
             const val BBC_IPLAYER_DEEP_LINK = "https://www.bbc.co.uk/iplayer"
+            const val TCL_EPG_DEEP_LINK = "app://com.tcl.tv/epg"
 
             private val PACKAGE_TO_DEEP_LINK: Map<String, String> = mapOf(
                 "com.discovery.dplay" to DISCOVERY_PLUS_DEEP_LINK,

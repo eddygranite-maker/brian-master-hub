@@ -218,6 +218,44 @@ internal object TvRemoteManager {
         return Result.success("Sent $keyLabel to ${remote.device.name}.")
     }
 
+    /**
+     * Opens the TV Guide / EPG on the active Android TV / TCL TV:
+     * sends `KEYCODE_TV` (170 — matching the TCL TV-with-antennas button) first,
+     * with `KEYCODE_GUIDE` (172) and the TCL EPG deep-link (`app://com.tcl.tv/epg`)
+     * ready as fallbacks if the primary send fails or a fallback is requested.
+     */
+    suspend fun openTvGuide(
+        context: Context,
+        preferGuideKey: Boolean = false,
+        fallbackToDeepLink: Boolean = true,
+    ): Result<String> {
+        val remote = ensureConnected(context).getOrElse { return Result.failure(it) }
+        val primaryKey = if (preferGuideKey) AndroidTvKey.Guide else AndroidTvKey.Tv
+        val secondaryKey = if (preferGuideKey) AndroidTvKey.Tv else AndroidTvKey.Guide
+
+        val primaryAttempt = runCatching {
+            remote.sendKey(primaryKey)
+            "Opened TV Guide (${primaryKey.wire.wire}) on ${remote.device.name}."
+        }
+        if (primaryAttempt.isSuccess) return primaryAttempt
+
+        val secondaryAttempt = runCatching {
+            remote.sendKey(secondaryKey)
+            "Opened TV Guide (${secondaryKey.wire.wire}) on ${remote.device.name}."
+        }
+        if (secondaryAttempt.isSuccess) return secondaryAttempt
+
+        if (fallbackToDeepLink) {
+            val deepLinkAttempt = runCatching {
+                remote.launchApp(RemoteMessage.AppLinkLaunchRequest.TCL_EPG_DEEP_LINK)
+                "Opened TV Guide (${RemoteMessage.AppLinkLaunchRequest.TCL_EPG_DEEP_LINK}) on ${remote.device.name}."
+            }
+            if (deepLinkAttempt.isSuccess) return deepLinkAttempt
+        }
+
+        return primaryAttempt
+    }
+
     suspend fun sendKeysOnTv(
         context: Context,
         keys: List<AndroidTvKey>,

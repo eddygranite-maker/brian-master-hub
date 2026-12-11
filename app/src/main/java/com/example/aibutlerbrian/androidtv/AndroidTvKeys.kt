@@ -34,6 +34,7 @@ enum class AndroidTvKey(val wire: RemoteKeyCode) {
     Settings(RemoteKeyCode.SETTINGS),
     Search(RemoteKeyCode.SEARCH),
     Notifications(RemoteKeyCode.NOTIFICATION),
+    Tv(RemoteKeyCode.TV),
     Guide(RemoteKeyCode.GUIDE),
     Info(RemoteKeyCode.INFO),
 
