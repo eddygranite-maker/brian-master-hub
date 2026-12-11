@@ -56,6 +56,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.example.aibutlerbrian.cinema.CinemaBangConfigCard
 import com.example.aibutlerbrian.cinema.CinemaModeCard
 import com.example.aibutlerbrian.lepro.LeproCredentials
 import com.example.aibutlerbrian.lepro.LeproDevice
@@ -931,6 +932,12 @@ internal fun LightingSetupScreen(
                         cinemaMacroConfig = MacroPrefs.saveCinemaConfig(context, updated)
                         statusBanner = "Saved Cinema Mode macro settings."
                     },
+                )
+            }
+
+            item(key = "setup_cinema_bang_card") {
+                CinemaBangConfigCard(
+                    onStatusMessage = { msg -> statusBanner = msg },
                 )
             }
 

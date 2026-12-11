@@ -96,6 +96,11 @@
             android:foregroundServiceType="microphone" />
 
         <service
+            android:name=".cinema.CinemaBangService"
+            android:exported="false"
+            android:foregroundServiceType="microphone" />
+
+        <service
             android:name=".briefing.MorningBriefingService"
             android:exported="false"
             android:foregroundServiceType="mediaPlayback" />

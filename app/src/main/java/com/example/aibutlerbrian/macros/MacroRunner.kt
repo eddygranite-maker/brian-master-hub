@@ -4,6 +4,8 @@ import android.content.Context
 import android.util.Log
 import androidx.core.content.edit
 import com.example.aibutlerbrian.androidtv.AndroidTvKey
+import com.example.aibutlerbrian.cinema.CinemaBangPrefs
+import com.example.aibutlerbrian.cinema.CinemaBangService
 import com.example.aibutlerbrian.cinema.CinemaPrefs
 import com.example.aibutlerbrian.lepro.LeproCloudClient
 import com.example.aibutlerbrian.lepro.LeproPrefs
@@ -182,6 +184,18 @@ object MacroRunner {
             if (tvStep.first) anySuccess = true
             if (tvStep.second.isNotBlank()) steps.add(tvStep.second)
 
+            // Step 4: Optional auto-start Cinema Bang local impact-flash mode
+            val bangConfig = CinemaBangPrefs.loadConfig(appContext)
+            if (bangConfig.autoStartWithCinemaMode && bangConfig.hasLanTarget) {
+                val started = CinemaBangService.start(appContext)
+                if (started) {
+                    anySuccess = true
+                    steps.add("Cinema Bang live")
+                } else {
+                    steps.add("Cinema Bang needs mic permission")
+                }
+            }
+
             val summary = if (steps.isEmpty()) {
                 "Cinema Mode triggered."
             } else {
@@ -209,6 +223,12 @@ object MacroRunner {
         withContext(Dispatchers.IO) {
             val steps = mutableListOf<String>()
             var anySuccess = false
+
+            // Step 0: Stop Cinema Bang local impact-flash listener if running
+            if (CinemaBangService.state.value.isRunning) {
+                CinemaBangService.stop(appContext)
+                steps.add("Cinema Bang off")
+            }
 
             // Step 1 & 2: All smart bulbs off + IR Spotlights Off Tap-to-Run scene
             val lightsOff = executeAllLightsOffUnlocked(appContext)

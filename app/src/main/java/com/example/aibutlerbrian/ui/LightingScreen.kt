@@ -1,5 +1,9 @@
 package com.example.aibutlerbrian.ui
 
+import android.Manifest
+import android.content.pm.PackageManager
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -55,6 +59,10 @@ import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.core.content.ContextCompat
+import com.example.aibutlerbrian.cinema.CinemaBangAccent
+import com.example.aibutlerbrian.cinema.CinemaBangPrefs
+import com.example.aibutlerbrian.cinema.CinemaBangService
 import com.example.aibutlerbrian.lepro.LeproApiException
 import com.example.aibutlerbrian.lepro.LeproCloudClient
 import com.example.aibutlerbrian.lepro.LeproCredentials
@@ -75,6 +83,7 @@ import com.example.aibutlerbrian.tuya.TuyaApiException
 import com.example.aibutlerbrian.tuya.TuyaCloudClient
 import com.example.aibutlerbrian.tuya.TuyaCredentials
 import com.example.aibutlerbrian.tuya.TuyaDevice
+import com.example.aibutlerbrian.tuya.TuyaLocalClient
 import com.example.aibutlerbrian.tuya.TuyaPrefs
 import java.util.Locale
 import kotlinx.coroutines.Deferred
@@ -138,6 +147,7 @@ internal fun LightingScreen(
 
     val savedScenes by LightingSceneStore.scenes.collectAsState()
     val spotlightShadow by LightingSceneStore.spotlightShadowState.collectAsState()
+    val cinemaBangState by CinemaBangService.state.collectAsState()
 
     var tuyaCredentials by remember { mutableStateOf(TuyaPrefs.loadCredentials(context)) }
     var leproCredentials by remember { mutableStateOf(LeproPrefs.loadCredentials(context)) }
@@ -157,6 +167,42 @@ internal fun LightingScreen(
     var inlineError by remember { mutableStateOf<String?>(null) }
     var statusBanner by remember { mutableStateOf<String?>(null) }
     var hasLoadedOnce by remember { mutableStateOf(false) }
+
+    val cinemaBangMicLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.RequestPermission(),
+    ) { granted ->
+        if (granted) {
+            CinemaBangService.start(context)
+            statusBanner = "Cinema Bang live — listening for bass impacts."
+        } else {
+            inlineError = "Microphone permission is required for Cinema Bang."
+        }
+    }
+
+    fun toggleCinemaBangFromDailyView() {
+        if (cinemaBangState.isRunning) {
+            CinemaBangService.stop(context)
+            statusBanner = "Cinema Bang stopped."
+            return
+        }
+        val bangConfig = CinemaBangPrefs.loadConfig(context)
+        val validationError = TuyaLocalClient.validateConfig(bangConfig)
+        if (validationError != null) {
+            inlineError = "$validationError Open Setup → Cinema Bang to scan LAN."
+            return
+        }
+        val hasMic = ContextCompat.checkSelfPermission(
+            context,
+            Manifest.permission.RECORD_AUDIO,
+        ) == PackageManager.PERMISSION_GRANTED
+        if (!hasMic) {
+            cinemaBangMicLauncher.launch(Manifest.permission.RECORD_AUDIO)
+            return
+        }
+        CinemaBangService.start(context)
+        inlineError = null
+        statusBanner = "Cinema Bang live on Little Lamp (${bangConfig.localIp})."
+    }
 
     val anyConfigured = tuyaCredentials.isConfigured || leproCredentials.isConfigured
     val totalLightCount = tuyaBulbs.size + leproBulbs.size
@@ -617,7 +663,7 @@ internal fun LightingScreen(
             contentPadding = PaddingValues(bottom = 24.dp),
             verticalArrangement = Arrangement.spacedBy(10.dp),
         ) {
-            // Section 0: Full-Room Macro Modes (Cinema Mode & Goodnight)
+            // Section 0: Full-Room Macro Modes (Cinema Mode + Cinema Bang toggle side-by-side, Goodnight below)
             item(key = "room_macros_row") {
                 val cinemaCfg = remember(savedScenes) { MacroPrefs.loadCinemaConfig(context) }
                 val cinemaSceneName = savedScenes.firstOrNull { it.id == cinemaCfg.savedSceneId }?.name
@@ -628,29 +674,52 @@ internal fun LightingScreen(
                         append(" • ${cinemaCfg.launchAppName}")
                     }
                 }
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(10.dp),
-                ) {
-                    MacroModeTileCard(
-                        icon = "🎬",
-                        title = "Cinema Mode",
-                        subtitle = cinemaSubtitle,
-                        accent = BulbOnGold,
-                        isRunning = runningMacro == MacroType.CINEMA,
-                        enabled = runningMacro == null && !isBulkCommandRunning,
-                        onClick = { runRoomMacro(MacroType.CINEMA) },
-                        modifier = Modifier.weight(1f),
-                    )
+                val bangCfg = remember(cinemaBangState.isRunning) { CinemaBangPrefs.loadConfig(context) }
+                val bangSubtitle = when {
+                    cinemaBangState.isRunning && cinemaBangState.flashCount > 0 ->
+                        "ON • ${cinemaBangState.flashCount} flash${if (cinemaBangState.flashCount == 1) "" else "es"} • Tap to stop"
+                    cinemaBangState.isRunning ->
+                        "ON • Listening (<180Hz) • Tap to stop"
+                    bangCfg.localIp.isNotBlank() ->
+                        "Off • ${bangCfg.localIp} • Tap to arm"
+                    else ->
+                        "Off • Tap Setup to Scan LAN"
+                }
+                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                    ) {
+                        MacroModeTileCard(
+                            icon = "🎬",
+                            title = "Cinema Mode",
+                            subtitle = cinemaSubtitle,
+                            accent = BulbOnGold,
+                            isRunning = runningMacro == MacroType.CINEMA,
+                            enabled = runningMacro == null && !isBulkCommandRunning,
+                            onClick = { runRoomMacro(MacroType.CINEMA) },
+                            modifier = Modifier.weight(1f),
+                        )
+                        MacroModeTileCard(
+                            icon = "💥",
+                            title = if (cinemaBangState.isRunning) "Cinema Bang • ON" else "Cinema Bang",
+                            subtitle = bangSubtitle,
+                            accent = if (cinemaBangState.isRunning) CinemaBangAccent else MaterialTheme.colorScheme.outline,
+                            isRunning = false,
+                            enabled = true,
+                            onClick = ::toggleCinemaBangFromDailyView,
+                            modifier = Modifier.weight(1f),
+                        )
+                    }
                     MacroModeTileCard(
                         icon = "🌙",
                         title = "Goodnight",
-                        subtitle = "All lights & spots off • TV off",
+                        subtitle = "All lights & spots off • TV off • Stops Cinema Bang",
                         accent = MaterialTheme.colorScheme.primary,
                         isRunning = runningMacro == MacroType.GOODNIGHT,
                         enabled = runningMacro == null && !isBulkCommandRunning,
                         onClick = { runRoomMacro(MacroType.GOODNIGHT) },
-                        modifier = Modifier.weight(1f),
+                        modifier = Modifier.fillMaxWidth(),
                     )
                 }
             }
