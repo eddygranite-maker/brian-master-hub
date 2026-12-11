@@ -10,7 +10,9 @@ import com.example.aibutlerbrian.androidtv.TvChannelKeyMode
 import com.example.aibutlerbrian.androidtv.TvPowerKeyMode
 import com.example.aibutlerbrian.tuya.TuyaCloudClient
 import com.example.aibutlerbrian.tuya.TuyaPrefs
+import com.example.aibutlerbrian.tuya.TuyaScene
 import com.example.aibutlerbrian.tv.TvRoom
+import java.util.Locale
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -26,6 +28,58 @@ internal const val DEFAULT_LIVING_ROOM_IP = "192.168.0.234"
 private const val PREF_SELECTED_ROOM = "selected_tv_room"
 private const val PREF_TV_POWER_KEY_MODE = "tv_power_key_mode"
 private const val PREF_TV_CHANNEL_KEY_MODE = "tv_channel_key_mode"
+private const val PREF_TV_GUIDE_HOME_ID = "tv_guide_tuya_home_id"
+private const val PREF_TV_GUIDE_SCENE_ID = "tv_guide_tuya_scene_id"
+private const val PREF_TV_GUIDE_SCENE_NAME = "tv_guide_tuya_scene_name"
+
+internal data class TvGuideSceneMapping(
+    val tuyaHomeId: String = "",
+    val tuyaSceneId: String = "",
+    val tuyaSceneName: String = "",
+) {
+    val isMapped: Boolean get() = tuyaHomeId.isNotBlank() && tuyaSceneId.isNotBlank()
+}
+
+internal fun loadTvGuideSceneMapping(context: Context): TvGuideSceneMapping {
+    val sp = context.applicationContext.getSharedPreferences(TV_PREFS_NAME, Context.MODE_PRIVATE)
+    return TvGuideSceneMapping(
+        tuyaHomeId = sp.getString(PREF_TV_GUIDE_HOME_ID, "").orEmpty().trim(),
+        tuyaSceneId = sp.getString(PREF_TV_GUIDE_SCENE_ID, "").orEmpty().trim(),
+        tuyaSceneName = sp.getString(PREF_TV_GUIDE_SCENE_NAME, "").orEmpty().trim(),
+    )
+}
+
+internal fun saveTvGuideSceneMapping(
+    context: Context,
+    tuyaHomeId: String,
+    tuyaSceneId: String,
+    tuyaSceneName: String = "",
+): TvGuideSceneMapping {
+    val cleanHome = tuyaHomeId.trim()
+    val cleanScene = tuyaSceneId.trim()
+    val cleanName = tuyaSceneName.trim()
+    val editor = context.applicationContext
+        .getSharedPreferences(TV_PREFS_NAME, Context.MODE_PRIVATE)
+        .edit()
+    if (cleanScene.isEmpty()) {
+        editor
+            .remove(PREF_TV_GUIDE_HOME_ID)
+            .remove(PREF_TV_GUIDE_SCENE_ID)
+            .remove(PREF_TV_GUIDE_SCENE_NAME)
+            .apply()
+        return TvGuideSceneMapping()
+    }
+    editor
+        .putString(PREF_TV_GUIDE_HOME_ID, cleanHome)
+        .putString(PREF_TV_GUIDE_SCENE_ID, cleanScene)
+        .putString(PREF_TV_GUIDE_SCENE_NAME, cleanName)
+        .apply()
+    return TvGuideSceneMapping(
+        tuyaHomeId = cleanHome,
+        tuyaSceneId = cleanScene,
+        tuyaSceneName = cleanName,
+    )
+}
 
 internal fun loadTvPowerKeyMode(context: Context): TvPowerKeyMode {
     val saved = context
@@ -219,17 +273,117 @@ internal object TvRemoteManager {
         return Result.success("Sent $keyLabel to ${remote.device.name}.")
     }
 
+    internal fun findBestTvGuideTuyaScene(scenes: List<TuyaScene>): TuyaScene? {
+        if (scenes.isEmpty()) return null
+        fun norm(name: String): String = name
+            .trim()
+            .lowercase(Locale.UK)
+            .replace(Regex("[^a-z0-9\\s]"), " ")
+            .replace(Regex("\\s+"), " ")
+            .trim()
+
+        val nonSpotScenes = scenes.filterNot { norm(it.name).contains("spot") }
+        val pool = nonSpotScenes.ifEmpty { scenes }
+
+        // 1. Exact case-insensitive match for "tv guide"
+        pool.firstOrNull { norm(it.name) == "tv guide" }?.let { return it }
+        // 2. Contains "tv guide"
+        pool.firstOrNull { norm(it.name).contains("tv guide") }?.let { return it }
+        // 3. Contains "guide" or "epg" (preferring names that also mention "tv")
+        pool.firstOrNull {
+            val n = norm(it.name)
+            n.contains("tv") && (n.contains("guide") || n.contains("epg"))
+        }?.let { return it }
+        pool.firstOrNull {
+            val n = norm(it.name)
+            n.contains("guide") || n.contains("epg")
+        }?.let { return it }
+        // 4. Fallback to "live tv"
+        pool.firstOrNull { norm(it.name) == "live tv" || norm(it.name).contains("live tv") }?.let { return it }
+        return null
+    }
+
+    fun autoMatchTvGuideScene(
+        context: Context,
+        discoveredScenes: List<TuyaScene>,
+        overwriteExisting: Boolean = false,
+    ): TvGuideSceneMapping? {
+        val existing = loadTvGuideSceneMapping(context)
+        if (!overwriteExisting && existing.isMapped) return existing
+        val matched = findBestTvGuideTuyaScene(discoveredScenes) ?: return null
+        return saveTvGuideSceneMapping(
+            context = context,
+            tuyaHomeId = matched.homeId,
+            tuyaSceneId = matched.id,
+            tuyaSceneName = matched.name,
+        )
+    }
+
+    suspend fun syncTvGuideScenes(
+        context: Context,
+        overwriteExisting: Boolean = false,
+    ): Result<Pair<List<TuyaScene>, TvGuideSceneMapping?>> = withContext(Dispatchers.IO) {
+        val appContext = context.applicationContext
+        val creds = TuyaPrefs.loadCredentials(appContext)
+        if (!creds.isConfigured) {
+            return@withContext Result.failure(
+                IllegalStateException("Configure Tuya Cloud credentials in Brian → Settings first.")
+            )
+        }
+        try {
+            val discovered = tuyaClient.getUserScenes(creds)
+            val matched = autoMatchTvGuideScene(appContext, discovered, overwriteExisting)
+            Result.success(discovered to matched)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Throwable) {
+            Result.failure(e)
+        }
+    }
+
     /**
-     * Opens the full TCL Programme Guide (EPG) via the 2-step sequence on a background coroutine:
-     * 1. Send `KEYCODE_TV` (170) to bring the TCL Live TV tuner to the foreground.
-     * 2. Wait 1200ms.
-     * 3. Send `KEYCODE_GUIDE` (172) to open the full Programme Guide grid.
+     * Opens the TV Guide / Live TV on TCL UK Android TV by triggering the mapped
+     * Tuya IR Tap-to-Run scene (`POST /v1.0/homes/{home_id}/scenes/{scene_id}/trigger`).
+     * Auto-matches the synced Tuya scene named `"tv guide"` (case-insensitive) on first use
+     * if no scene has been manually mapped yet.
      */
-    suspend fun openTvGuide(context: Context): Result<String> = withContext(Dispatchers.IO) {
-        val remote = ensureConnected(context).getOrElse { return@withContext Result.failure(it) }
-        runCatching {
-            remote.openTvGuide()
-            "Opened the TV guide on ${remote.device.name}."
+    suspend fun openTvGuide(
+        context: Context,
+        preloadedScenes: List<TuyaScene>? = null,
+    ): Result<String> = withContext(Dispatchers.IO) {
+        val appContext = context.applicationContext
+        val creds = TuyaPrefs.loadCredentials(appContext)
+        if (!creds.isConfigured) {
+            return@withContext Result.failure(
+                IllegalStateException("Configure Tuya Cloud credentials in Brian → Settings to use TV Guide.")
+            )
+        }
+
+        try {
+            val saved = loadTvGuideSceneMapping(appContext)
+            if (saved.isMapped) {
+                tuyaClient.triggerScene(creds, saved.tuyaHomeId, saved.tuyaSceneId)
+                val label = saved.tuyaSceneName.ifBlank { "tv guide" }
+                return@withContext Result.success("Triggered Tuya TV Guide scene ($label).")
+            }
+
+            val discovered = preloadedScenes?.takeIf { it.isNotEmpty() }
+                ?: tuyaClient.getUserScenes(creds)
+            val matched = findBestTvGuideTuyaScene(discovered)
+                ?: return@withContext Result.failure(
+                    IllegalStateException(
+                        "No Tuya Tap-to-Run scene named 'tv guide' was found. " +
+                            "Open TV Settings (⚙) or Lighting Setup → Sync Tuya Scenes to pick one."
+                    )
+                )
+
+            saveTvGuideSceneMapping(appContext, matched.homeId, matched.id, matched.name)
+            tuyaClient.triggerScene(creds, matched.homeId, matched.id)
+            Result.success("Triggered Tuya TV Guide scene (${matched.name}).")
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Throwable) {
+            Result.failure(e)
         }
     }
 

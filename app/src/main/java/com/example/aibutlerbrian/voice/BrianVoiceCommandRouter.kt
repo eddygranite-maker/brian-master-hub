@@ -911,11 +911,15 @@ object BrianVoiceCommandRouter {
                 }
 
                 is BrianVoiceCommand.TvNav -> {
-                    val result = TvRemoteManager.sendKeyOnTv(
-                        context = appContext,
-                        key = command.key,
-                        keyLabel = command.label,
-                    )
+                    val result = if (command.key == AndroidTvKey.Guide || command.key == AndroidTvKey.Tv) {
+                        TvRemoteManager.openTvGuide(appContext)
+                    } else {
+                        TvRemoteManager.sendKeyOnTv(
+                            context = appContext,
+                            key = command.key,
+                            keyLabel = command.label,
+                        )
+                    }
                     val message = result.fold(
                         onSuccess = { it },
                         onFailure = { it.message ?: "Failed to send ${command.label} to TV." },

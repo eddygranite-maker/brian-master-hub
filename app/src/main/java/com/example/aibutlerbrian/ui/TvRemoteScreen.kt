@@ -32,6 +32,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.MaterialTheme
@@ -82,6 +83,7 @@ import com.example.aibutlerbrian.androidtv.AndroidTvState
 import com.example.aibutlerbrian.androidtv.TvChannelKeyMode
 import com.example.aibutlerbrian.androidtv.TvPowerKeyMode
 import com.example.aibutlerbrian.tuya.TuyaPrefs
+import com.example.aibutlerbrian.tuya.TuyaScene
 import com.example.aibutlerbrian.tv.TvRoom
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.launch
@@ -131,6 +133,9 @@ fun TvRemoteScreen(
     val tuyaConfigured = remember(showSettingsSheet) {
         TuyaPrefs.loadCredentials(context).isConfigured
     }
+    var tvGuideMapping by remember { mutableStateOf(loadTvGuideSceneMapping(context)) }
+    var discoveredTvGuideScenes by remember { mutableStateOf<List<TuyaScene>>(emptyList()) }
+    var isSyncingTvGuideScenes by remember { mutableStateOf(false) }
     var showKeyboardDialog by remember { mutableStateOf(false) }
     var keyboardText by remember { mutableStateOf("") }
     var pairingRequest by remember { mutableStateOf<CompletableDeferred<String?>?>(null) }
@@ -150,6 +155,12 @@ fun TvRemoteScreen(
         val activeRemote = remote ?: return@LaunchedEffect
         if (activeRemote.isPaired && activeRemote.state.value is AndroidTvState.Idle) {
             activeRemote.connect()
+        }
+    }
+
+    LaunchedEffect(showSettingsSheet) {
+        if (showSettingsSheet) {
+            tvGuideMapping = loadTvGuideSceneMapping(context)
         }
     }
 
@@ -260,21 +271,20 @@ fun TvRemoteScreen(
     }
 
     fun sendTvGuide() {
-        val activeRemote = remote
-        if (activeRemote == null) {
-            showSettingsSheet = true
-            Toast.makeText(context, "Configure TV IP in Settings (⚙) first.", Toast.LENGTH_SHORT).show()
-            return
-        }
         scope.launch {
-            val result = TvRemoteManager.openTvGuide(context)
-            result.onFailure {
-                if (!activeRemote.isPaired) {
+            val result = TvRemoteManager.openTvGuide(
+                context = context,
+                preloadedScenes = discoveredTvGuideScenes.takeIf { it.isNotEmpty() }
+            )
+            result.onSuccess {
+                tvGuideMapping = loadTvGuideSceneMapping(context)
+            }.onFailure { err ->
+                if (!loadTvGuideSceneMapping(context).isMapped) {
                     showSettingsSheet = true
                 }
                 Toast.makeText(
                     context,
-                    it.message ?: "TV Guide command failed",
+                    err.message ?: "TV Guide Tuya scene failed",
                     Toast.LENGTH_SHORT
                 ).show()
             }
@@ -510,7 +520,9 @@ fun TvRemoteScreen(
                     )
 
                     1 -> NumberPadPage(
-                        onKey = { key, label -> sendTvKey(key, label) }
+                        onKey = { key, label ->
+                            if (label == "TV") sendTvGuide() else sendTvKey(key, label)
+                        }
                     )
 
                     else -> MouseTrackpadPage(
@@ -1051,6 +1063,177 @@ fun TvRemoteScreen(
                                     maxLines = 1,
                                     overflow = TextOverflow.Ellipsis
                                 )
+                            }
+                        }
+                    }
+                }
+
+                HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+
+                // TV Guide / Live TV (Tuya IR Tap-to-Run Scene)
+                Text(
+                    text = "TV Guide (Tuya Tap-to-Run Scene)",
+                    style = MaterialTheme.typography.titleMedium,
+                    fontWeight = FontWeight.Bold
+                )
+                Text(
+                    text = if (tvGuideMapping.isMapped) {
+                        val mappedName = tvGuideMapping.tuyaSceneName.ifBlank { tvGuideMapping.tuyaSceneId }
+                        "Mapped to: $mappedName (${tvGuideMapping.tuyaSceneId.take(12)}). Used by Guide, Numpad TV, and Brian voice."
+                    } else if (tuyaConfigured) {
+                        "Not mapped yet — auto-matches your synced Tuya scene named 'tv guide' on first press, or tap Sync below."
+                    } else {
+                        "Configure Tuya Cloud credentials in Brian → Settings to trigger the 'tv guide' IR scene."
+                    },
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    OutlinedButton(
+                        onClick = {
+                            if (isSyncingTvGuideScenes) return@OutlinedButton
+                            scope.launch {
+                                isSyncingTvGuideScenes = true
+                                try {
+                                    val res = TvRemoteManager.syncTvGuideScenes(context, overwriteExisting = false)
+                                    res.onSuccess { (scenes, matched) ->
+                                        discoveredTvGuideScenes = scenes
+                                        tvGuideMapping = loadTvGuideSceneMapping(context)
+                                        val msg = if (matched != null && matched.isMapped) {
+                                            "Synced ${scenes.size} Tuya scene(s) • TV Guide → ${matched.tuyaSceneName.ifBlank { matched.tuyaSceneId }}"
+                                        } else {
+                                            "Synced ${scenes.size} Tuya scene(s) — pick your TV Guide scene below."
+                                        }
+                                        Toast.makeText(context, msg, Toast.LENGTH_SHORT).show()
+                                    }.onFailure { err ->
+                                        Toast.makeText(
+                                            context,
+                                            err.message ?: "Failed to sync Tuya scenes",
+                                            Toast.LENGTH_SHORT
+                                        ).show()
+                                    }
+                                } finally {
+                                    isSyncingTvGuideScenes = false
+                                }
+                            }
+                        },
+                        enabled = tuyaConfigured && !isSyncingTvGuideScenes,
+                        modifier = Modifier.weight(1.3f),
+                        shape = RoundedCornerShape(10.dp),
+                        contentPadding = PaddingValues(horizontal = 8.dp, vertical = 8.dp)
+                    ) {
+                        if (isSyncingTvGuideScenes) {
+                            CircularProgressIndicator(modifier = Modifier.size(14.dp), strokeWidth = 2.dp)
+                            Spacer(modifier = Modifier.width(6.dp))
+                            Text("Syncing…", fontSize = 11.sp)
+                        } else {
+                            Text(
+                                text = if (discoveredTvGuideScenes.isNotEmpty()) {
+                                    "Sync Tuya (${discoveredTvGuideScenes.size})"
+                                } else {
+                                    "Sync Tuya Scenes"
+                                },
+                                fontSize = 11.sp,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
+                    }
+
+                    Button(
+                        onClick = { sendTvGuide() },
+                        enabled = tuyaConfigured,
+                        modifier = Modifier.weight(0.9f),
+                        shape = RoundedCornerShape(10.dp),
+                        contentPadding = PaddingValues(horizontal = 8.dp, vertical = 8.dp)
+                    ) {
+                        Text("Test Guide", fontSize = 11.sp, maxLines = 1)
+                    }
+
+                    if (tvGuideMapping.isMapped) {
+                        TextButton(
+                            onClick = {
+                                tvGuideMapping = saveTvGuideSceneMapping(context, "", "", "")
+                                Toast.makeText(context, "Cleared TV Guide Tuya scene mapping.", Toast.LENGTH_SHORT).show()
+                            },
+                            contentPadding = PaddingValues(horizontal = 6.dp, vertical = 8.dp)
+                        ) {
+                            Text("Clear", fontSize = 11.sp, color = RemotePowerRed)
+                        }
+                    }
+                }
+
+                if (discoveredTvGuideScenes.isNotEmpty()) {
+                    Column(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        Text(
+                            text = "Pick synced Tuya scene for TV Guide:",
+                            style = MaterialTheme.typography.labelMedium,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                        discoveredTvGuideScenes.forEach { scene ->
+                            val isSelected = tvGuideMapping.tuyaSceneId == scene.id
+                            Surface(
+                                onClick = {
+                                    tvGuideMapping = saveTvGuideSceneMapping(
+                                        context = context,
+                                        tuyaHomeId = scene.homeId,
+                                        tuyaSceneId = scene.id,
+                                        tuyaSceneName = scene.name
+                                    )
+                                    Toast.makeText(
+                                        context,
+                                        "TV Guide mapped to '${scene.name}'.",
+                                        Toast.LENGTH_SHORT
+                                    ).show()
+                                },
+                                modifier = Modifier.fillMaxWidth(),
+                                shape = RoundedCornerShape(10.dp),
+                                color = if (isSelected) MaterialTheme.colorScheme.primaryContainer else Color.Transparent,
+                                border = BorderStroke(
+                                    1.dp,
+                                    if (isSelected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.outlineVariant
+                                )
+                            ) {
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .padding(horizontal = 10.dp, vertical = 8.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.SpaceBetween
+                                ) {
+                                    Column(modifier = Modifier.weight(1f)) {
+                                        Text(
+                                            text = scene.name,
+                                            style = MaterialTheme.typography.bodyMedium,
+                                            fontWeight = FontWeight.SemiBold,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis
+                                        )
+                                        Text(
+                                            text = "Scene: ${scene.id} • Home: ${scene.homeId}",
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis
+                                        )
+                                    }
+                                    if (isSelected) {
+                                        Text(
+                                            text = "Active ✓",
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = MaterialTheme.colorScheme.primary,
+                                            fontWeight = FontWeight.Bold
+                                        )
+                                    }
+                                }
                             }
                         }
                     }

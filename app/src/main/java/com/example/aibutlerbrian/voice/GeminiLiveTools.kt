@@ -260,6 +260,9 @@ object GeminiLiveTools {
                 tuyaScenes = tuyaScenes,
                 loadedAtMillis = System.currentTimeMillis(),
             )
+            if (tuyaScenes.isNotEmpty()) {
+                TvRemoteManager.autoMatchTvGuideScene(appContext, tuyaScenes, overwriteExisting = false)
+            }
         }
 
         val savedScenes = LightingSceneStore.scenes.value
@@ -317,7 +320,7 @@ object GeminiLiveTools {
                 "3) Use activate_lighting_scene (with sceneName) to activate any saved Lighting Snapshot scene or built-in scene (Goodnight, Evening, Films, Cinema Mode). " +
                 "4) Use tv_launch_app (with appName) to launch streaming apps directly on the Living Room TV. " +
                 "5) Use tv_control (with action and optional steps) for TV power, volume up/down (e.g. steps=5), mute, play/pause, home, back, directional navigation (up/down/left/right), select, guide, and live_tv. " +
-                "Map phrases like 'Open the TV guide', 'Show the EPG', 'What's on TV', or 'Switch to Live TV' directly to tv_control(action='guide') (or action='live_tv' if explicitly asking only for Live TV). " +
+                "Map phrases like 'Open the TV guide', 'Show the EPG', 'What's on TV', or 'Switch to Live TV' directly to tv_control(action='guide') or tv_control(action='live_tv') (both trigger the mapped Tuya IR 'tv guide' Tap-to-Run scene). " +
                 "6) Use run_macro (with macroName='cinema' or 'goodnight') for full-room Cinema Mode or Goodnight routines (lights + spotlights + TV together). " +
                 "7) Use add_shopping_item (with item) when Ed asks to add something to his shopping list. " +
                 "8) Use add_schedule_item (with title and dateTime) when Ed asks to add an appointment, reminder, or task to his Schedule. " +
@@ -646,7 +649,7 @@ object GeminiLiveTools {
                 .put("name", TOOL_TV_CONTROL)
                 .put(
                     "description",
-                    "Control the paired Android TV remote (power, volume up/down with optional step count, mute, play/pause, home, back, directional navigation, select, guide for TV Guide / EPG, live_tv for Live TV).",
+                    "Control the paired Android TV remote (power, volume up/down with optional step count, mute, play/pause, home, back, directional navigation, select, and guide/live_tv via the mapped Tuya IR 'tv guide' Tap-to-Run scene).",
                 )
                 .put(
                     "parameters",
@@ -1639,8 +1642,10 @@ object GeminiLiveTools {
                 gapMs = 90L,
             )
             "select" -> TvRemoteManager.sendKeyOnTv(appContext, AndroidTvKey.DPadCenter, "Select")
-            "guide" -> TvRemoteManager.openTvGuide(appContext)
-            "live_tv" -> TvRemoteManager.sendKeyOnTv(appContext, AndroidTvKey.Tv, "Live TV (170)")
+            "guide", "live_tv" -> TvRemoteManager.openTvGuide(
+                context = appContext,
+                preloadedScenes = cachedInventory?.takeIf { it.isFresh() }?.tuyaScenes,
+            )
             else -> Result.failure(IllegalArgumentException("Unsupported TV action '$action'."))
         }
 

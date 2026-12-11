@@ -51,6 +51,7 @@ class BrianWakeWordService : Service() {
     private val mainHandler = Handler(Looper.getMainLooper())
     private val serviceScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private val isStarting = AtomicBoolean(false)
+    private val pendingReload = AtomicBoolean(false)
     private val recognitionSessionId = AtomicInteger(0)
 
     @Volatile
@@ -66,6 +67,7 @@ class BrianWakeWordService : Service() {
     private var audioRecord: AudioRecord? = null
 
     private var keywordSpotter: KeywordSpotter? = null
+    private var loadedTuning: WakeWordTuning? = null
 
     // Must only be created, accessed, and destroyed on the main thread.
     private var speechRecognizer: SpeechRecognizer? = null
@@ -95,8 +97,21 @@ class BrianWakeWordService : Service() {
             }
 
             ACTION_RESUME -> {
-                startForeground(NOTIFICATION_ID, listeningNotification("Listening for “Hey Brian”"))
+                val tuning = WakeWordPrefs.loadTuning(this)
+                startForeground(
+                    NOTIFICATION_ID,
+                    listeningNotification("Listening for “Hey Brian” (${tuning.levelLabel})"),
+                )
                 startWakeWordListener()
+            }
+
+            ACTION_RELOAD -> {
+                val tuning = WakeWordPrefs.loadTuning(this)
+                startForeground(
+                    NOTIFICATION_ID,
+                    listeningNotification("Reloading “Hey Brian” (${tuning.levelLabel})…"),
+                )
+                reloadWakeWordListener()
             }
 
             else -> {
@@ -122,7 +137,37 @@ class BrianWakeWordService : Service() {
         worker.shutdownNow()
         keywordSpotter?.release()
         keywordSpotter = null
+        loadedTuning = null
         super.onDestroy()
+    }
+
+    private fun reloadWakeWordListener() {
+        if (isDestroyed) return
+        pendingReload.set(true)
+        mainHandler.removeCallbacks(resumeWakeWordRunnable)
+
+        if (isRecognizing) {
+            // Will automatically rebuild with the newly saved sensitivity once recognition finishes.
+            Log.d(TAG, "Wake-word reload queued until active speech recognition finishes")
+            return
+        }
+
+        if (isListening || isStarting.get()) {
+            // Unblock recorder.read(...) so the worker loop exits, rebuilds the spotter, and restarts.
+            isListening = false
+            releaseAudio()
+            return
+        }
+
+        worker.execute {
+            if (isDestroyed) return@execute
+            if (pendingReload.getAndSet(false)) {
+                keywordSpotter?.release()
+                keywordSpotter = null
+                loadedTuning = null
+            }
+            mainHandler.post(resumeWakeWordRunnable)
+        }
     }
 
     private fun startWakeWordListener() {
@@ -137,13 +182,27 @@ class BrianWakeWordService : Service() {
 
         worker.execute {
             var wakeDetected = false
+            var shouldRestartForReload = false
             try {
-                updateNotification("Preparing offline wake word…")
+                val tuning = WakeWordPrefs.loadTuning(this)
+                updateNotification("Preparing offline wake word (${tuning.levelLabel})…")
                 val modelDir = ensureModel()
-                val spotter = keywordSpotter ?: createKeywordSpotter(modelDir).also {
-                    keywordSpotter = it
+                val existingSpotter = keywordSpotter
+                val needsRebuild = pendingReload.getAndSet(false) ||
+                    existingSpotter == null ||
+                    loadedTuning != tuning
+                val spotter = if (needsRebuild) {
+                    existingSpotter?.release()
+                    keywordSpotter = null
+                    loadedTuning = null
+                    createKeywordSpotter(modelDir, tuning).also {
+                        keywordSpotter = it
+                        loadedTuning = tuning
+                    }
+                } else {
+                    existingSpotter
                 }
-                wakeDetected = listen(spotter)
+                wakeDetected = listen(spotter, tuning)
             } catch (_: InterruptedException) {
                 Thread.currentThread().interrupt()
             } catch (e: Exception) {
@@ -152,10 +211,20 @@ class BrianWakeWordService : Service() {
             } finally {
                 isListening = false
                 releaseAudio()
+                if (pendingReload.getAndSet(false) && !isDestroyed && !isRecognizing) {
+                    keywordSpotter?.release()
+                    keywordSpotter = null
+                    loadedTuning = null
+                    shouldRestartForReload = true
+                }
                 isStarting.set(false)
             }
 
-            if (wakeDetected && !isDestroyed) {
+            if (shouldRestartForReload && !isDestroyed && !isRecognizing) {
+                Log.d(TAG, "Restarting wake-word listener with updated sensitivity")
+                mainHandler.removeCallbacks(resumeWakeWordRunnable)
+                mainHandler.post(resumeWakeWordRunnable)
+            } else if (wakeDetected && !isDestroyed) {
                 isRecognizing = true
                 updateNotification("Brian heard you — listening for your command")
                 Log.d(
@@ -169,9 +238,26 @@ class BrianWakeWordService : Service() {
         }
     }
 
-    private fun createKeywordSpotter(modelDir: File): KeywordSpotter {
+    private fun createKeywordSpotter(modelDir: File, tuning: WakeWordTuning): KeywordSpotter {
+        val tokensFile = File(modelDir, TOKENS_FILE)
+        val validTokens = runCatching {
+            if (tokensFile.isFile) WakeWordPrefs.parseValidTokens(tokensFile.readText()) else emptySet()
+        }.getOrDefault(emptySet())
+
         val keywordFile = File(modelDir, KEYWORDS_FILE)
-        keywordFile.writeText("$HEY_BRIAN_TOKENS :2.5 #0.25 @HEY_BRIAN\n")
+        val keywordsContent = WakeWordPrefs.buildKeywordsFileContent(
+            primaryTokens = HEY_BRIAN_TOKENS,
+            tuning = tuning,
+            validTokens = validTokens,
+        )
+        keywordFile.writeText(keywordsContent)
+
+        Log.d(
+            TAG,
+            "Creating KeywordSpotter: sensitivity=${tuning.sensitivityPercent}% (${tuning.levelLabel}), " +
+                "score=${tuning.keywordsScore}, threshold=${tuning.keywordsThreshold}, " +
+                "trailingBlanks=${tuning.numTrailingBlanks}, variants=${keywordsContent.lines().count { it.isNotBlank() }}"
+        )
 
         val modelConfig = OnlineModelConfig(
             transducer = OnlineTransducerModelConfig(
@@ -179,7 +265,7 @@ class BrianWakeWordService : Service() {
                 decoder = File(modelDir, DECODER_FILE).absolutePath,
                 joiner = File(modelDir, JOINER_FILE).absolutePath,
             ),
-            tokens = File(modelDir, TOKENS_FILE).absolutePath,
+            tokens = tokensFile.absolutePath,
             numThreads = 2,
             modelType = "zipformer2",
         )
@@ -188,14 +274,46 @@ class BrianWakeWordService : Service() {
                 featConfig = FeatureConfig(sampleRate = SAMPLE_RATE, featureDim = 80),
                 modelConfig = modelConfig,
                 keywordsFile = keywordFile.absolutePath,
-                keywordsScore = 2.5f,
-                keywordsThreshold = 0.25f,
-                numTrailingBlanks = 2,
+                keywordsScore = tuning.keywordsScore,
+                keywordsThreshold = tuning.keywordsThreshold,
+                numTrailingBlanks = tuning.numTrailingBlanks,
             )
         )
     }
 
-    private fun listen(spotter: KeywordSpotter): Boolean {
+    private fun openAudioRecord(bufferBytes: Int): AudioRecord {
+        val sources = listOf(
+            MediaRecorder.AudioSource.VOICE_RECOGNITION to "VOICE_RECOGNITION",
+            MediaRecorder.AudioSource.MIC to "MIC",
+        )
+        var lastError: Throwable? = null
+        for ((source, label) in sources) {
+            try {
+                val candidate = AudioRecord(
+                    source,
+                    SAMPLE_RATE,
+                    AudioFormat.CHANNEL_IN_MONO,
+                    AudioFormat.ENCODING_PCM_16BIT,
+                    bufferBytes,
+                )
+                if (candidate.state == AudioRecord.STATE_INITIALIZED) {
+                    Log.d(TAG, "AudioRecord initialized using $label source")
+                    return candidate
+                }
+                candidate.release()
+                Log.w(TAG, "AudioRecord ($label) failed to initialize; trying fallback")
+            } catch (e: Exception) {
+                lastError = e
+                Log.w(TAG, "AudioRecord ($label) threw ${e.message}; trying fallback")
+            }
+        }
+        throw IllegalStateException(
+            "AudioRecord failed to initialize on VOICE_RECOGNITION and MIC",
+            lastError,
+        )
+    }
+
+    private fun listen(spotter: KeywordSpotter, tuning: WakeWordTuning): Boolean {
         val minBuffer = AudioRecord.getMinBufferSize(
             SAMPLE_RATE,
             AudioFormat.CHANNEL_IN_MONO,
@@ -203,17 +321,7 @@ class BrianWakeWordService : Service() {
         )
         if (minBuffer <= 0) error("Invalid audio buffer")
 
-        val recorder = AudioRecord(
-            MediaRecorder.AudioSource.VOICE_RECOGNITION,
-            SAMPLE_RATE,
-            AudioFormat.CHANNEL_IN_MONO,
-            AudioFormat.ENCODING_PCM_16BIT,
-            minBuffer * 2,
-        )
-        if (recorder.state != AudioRecord.STATE_INITIALIZED) {
-            recorder.release()
-            error("AudioRecord failed to initialize")
-        }
+        val recorder = openAudioRecord(minBuffer * 2)
 
         audioRecord = recorder
         val stream = spotter.createStream()
@@ -223,11 +331,15 @@ class BrianWakeWordService : Service() {
         try {
             recorder.startRecording()
             isListening = true
-            updateNotification("Listening for “Hey Brian”")
+            updateNotification("Listening for “Hey Brian” (${tuning.levelLabel} • ${tuning.sensitivityPercent}%)")
 
             while (isListening && !isDestroyed && !Thread.currentThread().isInterrupted) {
                 val count = recorder.read(buffer, 0, buffer.size)
-                if (count <= 0) continue
+                if (count < 0) {
+                    // AudioRecord was stopped/released (e.g., during live reload) or hit a read error.
+                    break
+                }
+                if (count == 0) continue
                 val samples = FloatArray(count) { buffer[it] / 32768.0f }
                 stream.acceptWaveform(samples, SAMPLE_RATE)
 
@@ -235,7 +347,7 @@ class BrianWakeWordService : Service() {
                     spotter.decode(stream)
                     val keyword = spotter.getResult(stream).keyword
                     if (keyword.isNotBlank()) {
-                        Log.d(TAG, "Wake word triggered: '$keyword'")
+                        Log.d(TAG, "Wake word triggered: '$keyword' (${tuning.levelLabel} ${tuning.sensitivityPercent}%)")
                         spotter.reset(stream)
                         detected = true
                         isListening = false
@@ -387,7 +499,7 @@ class BrianWakeWordService : Service() {
         isRecognizing = false
         if (isDestroyed) return
         mainHandler.removeCallbacks(resumeWakeWordRunnable)
-        mainHandler.postDelayed(resumeWakeWordRunnable, MIC_RELEASE_DELAY_MS)
+        mainHandler.postDelayed(resumeWakeWordRunnable, WAKE_WORD_RESUME_DELAY_MS)
     }
 
     private fun destroySpeechRecognizerOnMainThread() {
@@ -546,12 +658,14 @@ class BrianWakeWordService : Service() {
     companion object {
         private const val TAG = "BrianVoice"
         const val ACTION_RESUME = "com.example.aibutlerbrian.action.RESUME_WAKE_WORD"
+        const val ACTION_RELOAD = "com.example.aibutlerbrian.action.RELOAD_WAKE_WORD"
         private const val ACTION_STOP = "com.example.aibutlerbrian.action.STOP_WAKE_WORD"
         private const val LISTENING_CHANNEL = "brian_wake_word"
         private const val ACTION_CHANNEL = "brian_voice_action"
         private const val NOTIFICATION_ID = 1401
         private const val SAMPLE_RATE = 16_000
         private const val MIC_RELEASE_DELAY_MS = 200L
+        private const val WAKE_WORD_RESUME_DELAY_MS = 120L
         private const val END_OF_SPEECH_RESUME_DELAY_MS = 2_500L
         private const val MODEL_DIRECTORY =
             "sherpa-onnx-kws-zipformer-gigaspeech-3.3M-2024-01-01"

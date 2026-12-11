@@ -35,6 +35,7 @@ import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.Slider
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
@@ -43,6 +44,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -74,6 +76,10 @@ import com.example.aibutlerbrian.voice.BrianVoiceCommandRouter
 import com.example.aibutlerbrian.voice.BrianWakeWordService
 import com.example.aibutlerbrian.voice.GeminiLiveConfig
 import com.example.aibutlerbrian.voice.LiveVoicePrefs
+import com.example.aibutlerbrian.voice.WakeWordPrefs
+import com.example.aibutlerbrian.voice.WakeWordSensitivityPreset
+import com.example.aibutlerbrian.voice.WakeWordTuning
+import kotlin.math.abs
 import kotlinx.coroutines.launch
 
 /**
@@ -111,6 +117,9 @@ internal fun BrianAndSettingsScreen(
             ContextCompat.checkSelfPermission(context, Manifest.permission.RECORD_AUDIO) ==
                 PackageManager.PERMISSION_GRANTED
         )
+    }
+    var wakeWordSensitivity by remember {
+        mutableFloatStateOf(WakeWordPrefs.loadSensitivity(context))
     }
     var runningQuickCommand by remember { mutableStateOf<String?>(null) }
 
@@ -206,11 +215,31 @@ internal fun BrianAndSettingsScreen(
         if (enable) {
             ContextCompat.startForegroundService(context, intent)
             wakeWordActive = true
-            onVoiceStatusUpdate("Started offline 'Hey Brian' wake-word listener.")
+            val tuning = WakeWordTuning.fromSensitivity(wakeWordSensitivity)
+            onVoiceStatusUpdate("Started offline 'Hey Brian' wake-word listener (${tuning.levelLabel} • ${tuning.sensitivityPercent}%).")
         } else {
             context.stopService(intent)
             wakeWordActive = false
             onVoiceStatusUpdate("Stopped 'Hey Brian' wake-word listener.")
+        }
+    }
+
+    fun applyWakeWordSensitivity(newValue: Float) {
+        val saved = WakeWordPrefs.saveSensitivity(context, newValue)
+        wakeWordSensitivity = saved
+        val tuning = WakeWordTuning.fromSensitivity(saved)
+        if (wakeWordActive && hasMicPermission) {
+            val reloadIntent = Intent(context, BrianWakeWordService::class.java).apply {
+                action = BrianWakeWordService.ACTION_RELOAD
+            }
+            ContextCompat.startForegroundService(context, reloadIntent)
+            onVoiceStatusUpdate(
+                "Wake-word sensitivity set to ${tuning.levelLabel} (${tuning.sensitivityPercent}%) — listener reloaded."
+            )
+        } else {
+            onVoiceStatusUpdate(
+                "Wake-word sensitivity saved: ${tuning.levelLabel} (${tuning.sensitivityPercent}%)."
+            )
         }
     }
 
@@ -378,6 +407,85 @@ internal fun BrianAndSettingsScreen(
                                 checked = wakeWordActive && hasMicPermission,
                                 onCheckedChange = ::toggleWakeWord,
                                 enabled = hasMicPermission,
+                            )
+                        }
+
+                        // Wake-word sensitivity slider & presets (Normal / High / Max)
+                        val liveWakeTuning = WakeWordTuning.fromSensitivity(wakeWordSensitivity)
+                        Column(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalArrangement = Arrangement.spacedBy(6.dp),
+                        ) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                            ) {
+                                Text(
+                                    text = "Wake Word Sensitivity",
+                                    style = MaterialTheme.typography.labelLarge,
+                                    fontWeight = FontWeight.SemiBold,
+                                )
+                                Surface(
+                                    shape = RoundedCornerShape(999.dp),
+                                    color = MaterialTheme.colorScheme.primaryContainer,
+                                ) {
+                                    Text(
+                                        text = "${liveWakeTuning.levelLabel} (${liveWakeTuning.sensitivityPercent}%)",
+                                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp),
+                                        style = MaterialTheme.typography.labelSmall,
+                                        fontWeight = FontWeight.Bold,
+                                        color = MaterialTheme.colorScheme.onPrimaryContainer,
+                                    )
+                                }
+                            }
+
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            ) {
+                                WakeWordSensitivityPreset.entries.forEach { preset ->
+                                    val isSelected = abs(wakeWordSensitivity - preset.sensitivity) < 0.06f
+                                    Surface(
+                                        modifier = Modifier
+                                            .weight(1f)
+                                            .clip(RoundedCornerShape(10.dp))
+                                            .clickable { applyWakeWordSensitivity(preset.sensitivity) },
+                                        shape = RoundedCornerShape(10.dp),
+                                        color = if (isSelected) MaterialTheme.colorScheme.primaryContainer else Color.Transparent,
+                                        border = BorderStroke(
+                                            1.dp,
+                                            if (isSelected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.outlineVariant,
+                                        ),
+                                    ) {
+                                        Box(
+                                            modifier = Modifier.padding(vertical = 7.dp, horizontal = 6.dp),
+                                            contentAlignment = Alignment.Center,
+                                        ) {
+                                            Text(
+                                                text = preset.label,
+                                                style = MaterialTheme.typography.labelMedium,
+                                                fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Medium,
+                                                color = if (isSelected) MaterialTheme.colorScheme.onPrimaryContainer else MaterialTheme.colorScheme.onSurfaceVariant,
+                                                maxLines = 1,
+                                            )
+                                        }
+                                    }
+                                }
+                            }
+
+                            Slider(
+                                value = wakeWordSensitivity,
+                                onValueChange = { wakeWordSensitivity = it },
+                                onValueChangeFinished = { applyWakeWordSensitivity(wakeWordSensitivity) },
+                                valueRange = WakeWordPrefs.MIN_SENSITIVITY..WakeWordPrefs.MAX_SENSITIVITY,
+                                modifier = Modifier.fillMaxWidth(),
+                            )
+
+                            Text(
+                                text = "Applies live to “Hey Brian” detection. Higher catches softer or faster cues; lower reduces TV false triggers.",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
                             )
                         }
 

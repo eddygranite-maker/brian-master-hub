@@ -7,6 +7,7 @@ import com.example.aibutlerbrian.lighting.LightingSceneStore
 import com.example.aibutlerbrian.lighting.SavedLightingScene
 import com.example.aibutlerbrian.lighting.SpotlightPreset
 import com.example.aibutlerbrian.tuya.TuyaScene
+import com.example.aibutlerbrian.ui.TvRemoteManager
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
@@ -71,6 +72,35 @@ class GeminiLiveToolsTest {
         assertEquals("s6", LightingSceneStore.findBestTuyaSceneForColor("orange", scenes)?.id)
         assertEquals("s7", LightingSceneStore.findBestTuyaSceneForColor("pink", scenes)?.id)
         assertNull(LightingSceneStore.findBestTuyaSceneForColor("chartreuse", scenes))
+    }
+
+    @Test
+    fun findBestTvGuideTuyaScene_autoMatchesTvGuideCaseInsensitively() {
+        val scenes = listOf(
+            TuyaScene(id = "sp1", homeId = "h1", name = "Spots guide"),
+            TuyaScene(id = "g1", homeId = "h1", name = "EPG"),
+            TuyaScene(id = "g2", homeId = "h1", name = "TV Guide"),
+            TuyaScene(id = "g3", homeId = "h1", name = "Live TV"),
+        )
+        assertEquals("g2", TvRemoteManager.findBestTvGuideTuyaScene(scenes)?.id)
+
+        val lowerOnly = listOf(
+            TuyaScene(id = "s1", homeId = "h1", name = "Spots red"),
+            TuyaScene(id = "g_lower", homeId = "h1", name = "tv guide"),
+        )
+        assertEquals("g_lower", TvRemoteManager.findBestTvGuideTuyaScene(lowerOnly)?.id)
+
+        val fallbackOnly = listOf(
+            TuyaScene(id = "s1", homeId = "h1", name = "Spots blue"),
+            TuyaScene(id = "epg1", homeId = "h1", name = "Living Room EPG"),
+        )
+        assertEquals("epg1", TvRemoteManager.findBestTvGuideTuyaScene(fallbackOnly)?.id)
+
+        val noMatch = listOf(
+            TuyaScene(id = "s1", homeId = "h1", name = "Spots red"),
+            TuyaScene(id = "s2", homeId = "h1", name = "Goodnight"),
+        )
+        assertNull(TvRemoteManager.findBestTvGuideTuyaScene(noMatch))
     }
 
     @Test

@@ -146,6 +146,8 @@ internal fun LightingSetupScreen(
     var sceneNameInput by remember { mutableStateOf("") }
     var renamingScene by remember { mutableStateOf<SavedLightingScene?>(null) }
     var editingMappingPreset by remember { mutableStateOf<SpotlightPreset?>(null) }
+    var tvGuideMapping by remember { mutableStateOf(loadTvGuideSceneMapping(context)) }
+    var editingTvGuideMapping by remember { mutableStateOf(false) }
 
     var showTuyaSettingsDialog by remember { mutableStateOf(false) }
     var showLeproSettingsDialog by remember { mutableStateOf(false) }
@@ -262,6 +264,8 @@ internal fun LightingSetupScreen(
                 scenesResult?.onSuccess { scenes ->
                     discoveredTuyaScenes = scenes
                     LightingSceneStore.autoMatchSpotlightScenes(context, scenes, overwriteExisting = false)
+                    TvRemoteManager.autoMatchTvGuideScene(context, scenes, overwriteExisting = false)
+                    tvGuideMapping = loadTvGuideSceneMapping(context)
                 }
 
                 if (errors.isNotEmpty()) {
@@ -295,7 +299,18 @@ internal fun LightingSetupScreen(
                     discoveredScenes = scenes,
                     overwriteExisting = overwriteExisting,
                 )
-                statusBanner = "Synced ${scenes.size} Tuya Tap-to-Run scenes ($matched spotlight preset(s) auto-mapped)."
+                val matchedTvGuide = TvRemoteManager.autoMatchTvGuideScene(
+                    context = context,
+                    discoveredScenes = scenes,
+                    overwriteExisting = overwriteExisting,
+                )
+                tvGuideMapping = loadTvGuideSceneMapping(context)
+                val tvGuideSuffix = if (matchedTvGuide?.isMapped == true) {
+                    ", TV Guide → ${matchedTvGuide.tuyaSceneName.ifBlank { matchedTvGuide.tuyaSceneId }}"
+                } else {
+                    ""
+                }
+                statusBanner = "Synced ${scenes.size} Tuya Tap-to-Run scenes ($matched spotlight preset(s) auto-mapped$tvGuideSuffix)."
             } catch (e: Exception) {
                 inlineError = formatTuyaError("Sync Tuya Scenes", e)
             } finally {
@@ -899,10 +914,12 @@ internal fun LightingSetupScreen(
             item(key = "tuya_scene_mapping_card") {
                 TuyaSpotlightMappingCard(
                     mappings = spotlightMappings,
+                    tvGuideMapping = tvGuideMapping,
                     discoveredSceneCount = discoveredTuyaScenes.size,
                     isSyncing = isSyncingTuyaScenes,
                     onSyncScenes = { syncTuyaTapToRunScenes(overwriteExisting = false) },
                     onEditPreset = { editingMappingPreset = it },
+                    onEditTvGuide = { editingTvGuideMapping = true },
                 )
             }
 
@@ -1130,6 +1147,30 @@ internal fun LightingSetupScreen(
                     "Mapped Spotlights ${preset.label} → ${sceneName.ifBlank { sceneId }}."
                 }
                 editingMappingPreset = null
+            },
+        )
+    }
+
+    if (editingTvGuideMapping) {
+        TuyaSceneMappingEditorDialog(
+            title = "Map TV Guide (Remote & Voice)",
+            namePlaceholder = "e.g. tv guide",
+            initialHomeId = tvGuideMapping.tuyaHomeId,
+            initialSceneId = tvGuideMapping.tuyaSceneId,
+            initialSceneName = tvGuideMapping.tuyaSceneName,
+            isCurrentlyMapped = tvGuideMapping.isMapped,
+            discoveredScenes = discoveredTuyaScenes,
+            isSyncingScenes = isSyncingTuyaScenes,
+            onSyncScenes = { syncTuyaTapToRunScenes(overwriteExisting = false) },
+            onDismiss = { editingTvGuideMapping = false },
+            onSave = { homeId, sceneId, sceneName ->
+                tvGuideMapping = saveTvGuideSceneMapping(context, homeId, sceneId, sceneName)
+                statusBanner = if (sceneId.isBlank()) {
+                    "Cleared Tuya Scene mapping for TV Guide."
+                } else {
+                    "Mapped TV Guide → ${sceneName.ifBlank { sceneId }}."
+                }
+                editingTvGuideMapping = false
             },
         )
     }
@@ -1971,10 +2012,12 @@ private fun RgbColorControlSection(
 @Composable
 private fun TuyaSpotlightMappingCard(
     mappings: Map<String, SpotlightSceneMapping>,
+    tvGuideMapping: TvGuideSceneMapping,
     discoveredSceneCount: Int,
     isSyncing: Boolean,
     onSyncScenes: () -> Unit,
     onEditPreset: (SpotlightPreset) -> Unit,
+    onEditTvGuide: () -> Unit,
 ) {
     Card(
         modifier = Modifier.fillMaxWidth(),
@@ -2064,6 +2107,47 @@ private fun TuyaSpotlightMappingCard(
                     )
                 }
             }
+
+            HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(10.dp))
+                    .clickable(onClick = onEditTvGuide)
+                    .padding(vertical = 6.dp, horizontal = 4.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(10.dp),
+            ) {
+                Text(
+                    text = "📺",
+                    fontSize = 14.sp,
+                )
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                        text = "TV Guide (Remote & Voice)",
+                        style = MaterialTheme.typography.bodyMedium,
+                        fontWeight = FontWeight.SemiBold,
+                    )
+                    Text(
+                        text = if (tvGuideMapping.isMapped) {
+                            val label = tvGuideMapping.tuyaSceneName.ifBlank { tvGuideMapping.tuyaSceneId }
+                            "$label (${tvGuideMapping.tuyaSceneId.take(12)})"
+                        } else {
+                            "Auto-matches 'tv guide' — tap to pick scene"
+                        },
+                        style = MaterialTheme.typography.labelSmall,
+                        color = if (tvGuideMapping.isMapped) BulbOnGold else MaterialTheme.colorScheme.onSurfaceVariant,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
+                Text(
+                    text = "Edit ›",
+                    style = MaterialTheme.typography.labelMedium,
+                    color = MaterialTheme.colorScheme.primary,
+                )
+            }
         }
     }
 }
@@ -2078,13 +2162,42 @@ private fun SpotlightMappingEditorDialog(
     onDismiss: () -> Unit,
     onSave: (homeId: String, sceneId: String, sceneName: String) -> Unit,
 ) {
-    var homeId by remember(preset.key) { mutableStateOf(currentMapping?.tuyaHomeId.orEmpty()) }
-    var sceneId by remember(preset.key) { mutableStateOf(currentMapping?.tuyaSceneId.orEmpty()) }
-    var sceneName by remember(preset.key) { mutableStateOf(currentMapping?.tuyaSceneName.orEmpty()) }
+    TuyaSceneMappingEditorDialog(
+        title = "Map Spotlights: ${preset.label}",
+        namePlaceholder = "e.g. spots to ${preset.label.lowercase(Locale.UK)}",
+        initialHomeId = currentMapping?.tuyaHomeId.orEmpty(),
+        initialSceneId = currentMapping?.tuyaSceneId.orEmpty(),
+        initialSceneName = currentMapping?.tuyaSceneName.orEmpty(),
+        isCurrentlyMapped = currentMapping?.isMapped == true,
+        discoveredScenes = discoveredScenes,
+        isSyncingScenes = isSyncingScenes,
+        onSyncScenes = onSyncScenes,
+        onDismiss = onDismiss,
+        onSave = onSave,
+    )
+}
+
+@Composable
+private fun TuyaSceneMappingEditorDialog(
+    title: String,
+    namePlaceholder: String,
+    initialHomeId: String,
+    initialSceneId: String,
+    initialSceneName: String,
+    isCurrentlyMapped: Boolean,
+    discoveredScenes: List<TuyaScene>,
+    isSyncingScenes: Boolean,
+    onSyncScenes: () -> Unit,
+    onDismiss: () -> Unit,
+    onSave: (homeId: String, sceneId: String, sceneName: String) -> Unit,
+) {
+    var homeId by remember(title, initialHomeId) { mutableStateOf(initialHomeId) }
+    var sceneId by remember(title, initialSceneId) { mutableStateOf(initialSceneId) }
+    var sceneName by remember(title, initialSceneName) { mutableStateOf(initialSceneName) }
 
     AlertDialog(
         onDismissRequest = onDismiss,
-        title = { Text("Map Spotlights: ${preset.label}", fontWeight = FontWeight.Bold) },
+        title = { Text(title, fontWeight = FontWeight.Bold) },
         text = {
             Column(
                 modifier = Modifier
@@ -2154,7 +2267,7 @@ private fun SpotlightMappingEditorDialog(
                     value = sceneName,
                     onValueChange = { sceneName = it },
                     label = { Text("Scene Label (optional)") },
-                    placeholder = { Text("e.g. spots to ${preset.label.lowercase(Locale.UK)}") },
+                    placeholder = { Text(namePlaceholder) },
                     singleLine = true,
                     modifier = Modifier.fillMaxWidth(),
                 )
@@ -2181,7 +2294,7 @@ private fun SpotlightMappingEditorDialog(
         },
         dismissButton = {
             Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-                if (currentMapping?.isMapped == true) {
+                if (isCurrentlyMapped) {
                     TextButton(onClick = { onSave("", "", "") }) {
                         Text("Clear", color = ErrorTextLight)
                     }
