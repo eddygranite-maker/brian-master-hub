@@ -12,6 +12,7 @@ import com.example.aibutlerbrian.lepro.LeproPrefs
 import com.example.aibutlerbrian.lighting.LightingSceneStore
 import com.example.aibutlerbrian.lighting.SavedLightingScene
 import com.example.aibutlerbrian.lighting.SpotlightPreset
+import com.example.aibutlerbrian.macros.CinemaPreset
 import com.example.aibutlerbrian.macros.MacroRunner
 import com.example.aibutlerbrian.tuya.TuyaCloudClient
 import com.example.aibutlerbrian.tuya.TuyaDevice
@@ -156,7 +157,15 @@ object GeminiLiveTools {
     private val DEFAULT_SPOTLIGHT_COLORS = listOf(
         "red", "blue", "green", "warm white", "purple", "orange", "pink", "fade", "on", "off",
     )
-    private val BUILTIN_SCENE_NAMES = listOf("Goodnight", "Evening", "Films", "Cinema Mode")
+    private val BUILTIN_SCENE_NAMES = listOf(
+        "Goodnight",
+        "Evening",
+        "Films",
+        "Cinema Mode",
+        "Horror",
+        "Docs",
+        "Wildlife",
+    )
 
     private val tuyaClient by lazy { TuyaCloudClient() }
     private val leproClient by lazy { LeproCloudClient() }
@@ -299,7 +308,9 @@ object GeminiLiveTools {
         }.distinctBy { it.lowercase(Locale.UK) }
 
         val savedSceneNames = buildList {
-            savedScenes.forEach { add(it.name) }
+            savedScenes
+                .filterNot { CinemaPreset.isDuplicateSavedSceneName(it.name) }
+                .forEach { add(it.name) }
             BUILTIN_SCENE_NAMES.forEach { add(it) }
         }.distinctBy { it.lowercase(Locale.UK) }
 
@@ -317,11 +328,11 @@ object GeminiLiveTools {
                 "You have live smart-home tools — always invoke the matching tool instead of pretending to do an action: " +
                 "1) Use set_bulb_color to change the colour (name or hex) and/or brightness (1-100) of any smart bulb, room ('bedroom', 'living room'), or 'all' lights. " +
                 "2) Use set_spotlight_color to set the IR spotlights to any colour or mode (e.g. red, blue, green, purple, orange, pink, warm white, fade, on, off) via Tuya Tap-to-Run scenes. " +
-                "3) Use activate_lighting_scene (with sceneName) to activate any saved Lighting Snapshot scene or built-in scene (Goodnight, Evening, Films, Cinema Mode). " +
+                "3) Use activate_lighting_scene (with sceneName) to activate any saved Lighting Snapshot scene, built-in scene (Goodnight, Evening, Films, Cinema Mode), or Cinema Genre Preset: Horror (Red), Docs (Blue — also map 'underwater' to Docs), and Wildlife (Green — also map 'jungle' or 'jungle lighting' to Wildlife). " +
                 "4) Use tv_launch_app (with appName) to launch streaming apps directly on the Living Room TV. " +
                 "5) Use tv_control (with action and optional steps) for TV power, volume up/down (e.g. steps=5), mute, play/pause, home, back, directional navigation (up/down/left/right), select, guide, and live_tv. " +
                 "Map phrases like 'Open the TV guide', 'Show the EPG', 'What's on TV', or 'Switch to Live TV' directly to tv_control(action='guide') or tv_control(action='live_tv') (both trigger the mapped Tuya IR 'tv guide' Tap-to-Run scene). " +
-                "6) Use run_macro (with macroName='cinema' or 'goodnight') for full-room Cinema Mode or Goodnight routines (lights + spotlights + TV together). " +
+                "6) Use run_macro (with macroName='cinema', 'goodnight', 'horror', 'docs', or 'wildlife') for full-room Cinema Mode, Goodnight, or Cinema Genre Preset routines ('jungle'/'jungle lighting' -> 'wildlife', 'underwater' -> 'docs'). " +
                 "7) Use add_shopping_item (with item) when Ed asks to add something to his shopping list. " +
                 "8) Use add_schedule_item (with title and dateTime) when Ed asks to add an appointment, reminder, or task to his Schedule. " +
                 "9) Use toggle_lights to turn all lights, a named light/group, or the spotlights on or off. " +
@@ -426,7 +437,7 @@ object GeminiLiveTools {
                 .put("name", TOOL_ACTIVATE_LIGHTING_SCENE)
                 .put(
                     "description",
-                    "Activate the closest matching saved Lighting Snapshot scene from the Lighting screen (applying smart bulb states and the saved Tuya Tap-to-Run Spotlight Scene ID) or a built-in scene such as Goodnight, Evening, Films, or Cinema Mode.",
+                    "Activate a Cinema Genre Preset (Horror -> Red, Docs -> Blue [alias: underwater], Wildlife -> Green [alias: jungle / jungle lighting]), the closest matching saved Lighting Snapshot scene, or a built-in scene such as Goodnight, Evening, Films, or Cinema Mode.",
                 )
                 .put(
                     "parameters",
@@ -440,7 +451,7 @@ object GeminiLiveTools {
                                     .put("type", "STRING")
                                     .put(
                                         "description",
-                                        "Name of the saved Lighting Snapshot scene or built-in scene (e.g. 'Cosy Evening', 'Movie Night', 'Goodnight', 'Evening', 'Films', 'Cinema Mode').",
+                                        "Name of the Cinema Genre Preset, saved Lighting Snapshot scene, or built-in scene (e.g. 'Horror', 'Docs', 'Wildlife', 'jungle', 'underwater', 'Cosy Evening', 'Goodnight', 'Evening', 'Films', 'Cinema Mode').",
                                     ),
                             ),
                         )
@@ -747,7 +758,7 @@ object GeminiLiveTools {
                 .put("name", TOOL_RUN_MACRO)
                 .put(
                     "description",
-                    "Run a full-room macro chaining lighting scenes, Tuya IR spotlights, and TV control ('cinema' or 'goodnight').",
+                    "Run a full-room macro or Cinema Genre Preset chaining lighting, Tuya IR spotlights, and TV control ('cinema', 'goodnight', 'horror', 'docs' [alias: underwater], or 'wildlife' [alias: jungle]).",
                 )
                 .put(
                     "parameters",
@@ -759,8 +770,8 @@ object GeminiLiveTools {
                                 "macroName",
                                 JSONObject()
                                     .put("type", "STRING")
-                                    .put("enum", JSONArray().put("cinema").put("goodnight"))
-                                    .put("description", "Macro to execute: 'cinema' or 'goodnight'."),
+                                    .put("enum", JSONArray().put("cinema").put("goodnight").put("horror").put("docs").put("wildlife"))
+                                    .put("description", "Macro or genre preset to execute: 'cinema', 'goodnight', 'horror', 'docs' (underwater), or 'wildlife' (jungle)."),
                             ),
                         )
                         .put("required", JSONArray().put("macroName")),
@@ -1457,7 +1468,24 @@ object GeminiLiveTools {
             return failure("Please specify which lighting scene to activate.")
         }
 
-        // 1. Check user's saved Lighting Snapshot scenes first (closest name match)
+        // 1. Check Cinema Genre Presets & legacy voice aliases first
+        //    ("jungle"/"jungle lighting" -> Wildlife [Green], "underwater" -> Docs [Blue], "horror" -> Horror [Red])
+        CinemaPreset.fromVoiceSceneAlias(sceneName)?.let { preset ->
+            val result = MacroRunner.runCinemaPreset(context.applicationContext, preset)
+            return if (result.success) {
+                success(
+                    result.summary,
+                    JSONObject()
+                        .put("sceneName", preset.label)
+                        .put("preset", preset.id)
+                        .put("color", preset.colorName),
+                )
+            } else {
+                failure(result.summary)
+            }
+        }
+
+        // 2. Check user's saved Lighting Snapshot scenes (closest name match)
         val matchedSaved = findMatchingSavedScene(sceneName, LightingSceneStore.scenes.value)
         if (matchedSaved != null) {
             val outcome = LightingSceneStore.activateScene(context, matchedSaved)
@@ -1475,7 +1503,7 @@ object GeminiLiveTools {
             }
         }
 
-        // 2. Fall back to built-in Brian voice scenes (goodnight, evening, films, cinema mode)
+        // 3. Fall back to built-in Brian voice scenes (goodnight, evening, films, cinema mode)
         val routed = BrianVoiceCommandRouter.route(context, sceneName)
         if (routed != null) {
             return if (routed.success) {
@@ -1485,11 +1513,13 @@ object GeminiLiveTools {
             }
         }
 
-        val availableNames = LightingSceneStore.scenes.value.map { it.name }
+        val availableNames = LightingSceneStore.scenes.value
+            .filterNot { CinemaPreset.isDuplicateSavedSceneName(it.name) }
+            .map { it.name }
         val availableHint = if (availableNames.isNotEmpty()) {
-            " Saved scenes: ${availableNames.joinToString()}."
+            " Saved scenes: ${availableNames.joinToString()}. Genre presets: Horror, Docs (underwater), Wildlife (jungle)."
         } else {
-            " Built-in scenes: Goodnight, Evening, Films, Cinema Mode."
+            " Built-in scenes: Goodnight, Evening, Films, Cinema Mode, Horror, Docs (underwater), Wildlife (jungle)."
         }
         return failure("No lighting scene matched '$sceneName'.$availableHint")
     }

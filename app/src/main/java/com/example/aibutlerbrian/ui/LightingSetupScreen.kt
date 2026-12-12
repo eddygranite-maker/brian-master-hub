@@ -1,5 +1,6 @@
 package com.example.aibutlerbrian.ui
 
+import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -76,7 +77,6 @@ import com.example.aibutlerbrian.macros.CinemaMacroConfig
 import com.example.aibutlerbrian.macros.CinemaPreset
 import com.example.aibutlerbrian.macros.CinemaSpotlightMode
 import com.example.aibutlerbrian.macros.MacroPrefs
-import com.example.aibutlerbrian.macros.MacroRunner
 import com.example.aibutlerbrian.tuya.LightingRoom
 import com.example.aibutlerbrian.tuya.TuyaCredentials
 import com.example.aibutlerbrian.tuya.TuyaDevice
@@ -160,8 +160,6 @@ internal fun LightingSetupScreen(
     var isCreatingNewAutomation by remember { mutableStateOf(false) }
     var runningAutomationId by remember { mutableStateOf<String?>(null) }
     var cinemaMacroConfig by remember { mutableStateOf(MacroPrefs.loadCinemaConfig(context)) }
-    var activeCinemaPreset by remember { mutableStateOf(MacroPrefs.loadActivePresetState(context).preset) }
-    var runningCinemaPreset by remember { mutableStateOf<CinemaPreset?>(null) }
     var smartTriggerConfig by remember { mutableStateOf(SmartTriggerManager.loadConfig(context)) }
     var runningSmartTrigger by remember { mutableStateOf<String?>(null) }
 
@@ -747,17 +745,19 @@ internal fun LightingSetupScreen(
             contentPadding = PaddingValues(bottom = 28.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp),
         ) {
-            // 1. Tuya IR Spotlight Controls (Tap-to-Run Scenes + Shadow State)
+            // 1. Tuya IR Spotlight Controls (Tap-to-Run Scenes, Shadow State & Collapsible Scene ID Mapping)
             item(key = "spotlight_shadow_card") {
                 SpotlightShadowControlCard(
                     shadowState = spotlightShadow,
                     mappings = spotlightMappings,
+                    tvGuideMapping = tvGuideMapping,
                     discoveredSceneCount = discoveredTuyaScenes.size,
                     isSyncingScenes = isSyncingTuyaScenes,
                     busyPresetKey = busySpotlightPresetKey,
                     onPressPreset = ::triggerSpotlightPreset,
                     onSyncScenes = { syncTuyaTapToRunScenes(overwriteExisting = false) },
                     onEditPreset = { editingMappingPreset = it },
+                    onEditTvGuide = { editingTvGuideMapping = true },
                 )
             }
 
@@ -906,7 +906,7 @@ internal fun LightingSetupScreen(
                 }
             }
 
-            // 5. Future Lighting Config Area (Tuya Scene ID Mapping, Automations, Cinema Mode, Cloud Creds)
+            // 5. Lighting Config & Automations (Cinema Mode, Cinema Bang, Smart Triggers, Schedules, Cloud Creds)
             item(key = "config_area_header") {
                 Spacer(modifier = Modifier.height(6.dp))
                 Text(
@@ -916,48 +916,13 @@ internal fun LightingSetupScreen(
                 )
             }
 
-            item(key = "tuya_scene_mapping_card") {
-                TuyaSpotlightMappingCard(
-                    mappings = spotlightMappings,
-                    tvGuideMapping = tvGuideMapping,
-                    discoveredSceneCount = discoveredTuyaScenes.size,
-                    isSyncing = isSyncingTuyaScenes,
-                    onSyncScenes = { syncTuyaTapToRunScenes(overwriteExisting = false) },
-                    onEditPreset = { editingMappingPreset = it },
-                    onEditTvGuide = { editingTvGuideMapping = true },
-                )
-            }
-
             item(key = "setup_cinema_macro_card") {
                 CinemaMacroSetupCard(
                     config = cinemaMacroConfig,
                     savedScenes = savedScenes,
-                    activePreset = activeCinemaPreset,
-                    runningPreset = runningCinemaPreset,
                     onUpdateConfig = { updated ->
                         cinemaMacroConfig = MacroPrefs.saveCinemaConfig(context, updated)
                         statusBanner = "Saved Cinema Mode macro settings."
-                    },
-                    onRunGenrePreset = { preset ->
-                        if (runningCinemaPreset != null) return@CinemaMacroSetupCard
-                        scope.launch {
-                            runningCinemaPreset = preset
-                            inlineError = null
-                            try {
-                                val res = MacroRunner.runCinemaPreset(context, preset)
-                                activeCinemaPreset = preset
-                                if (res.success) {
-                                    statusBanner = res.summary
-                                    if (anyConfigured) refreshAll()
-                                } else {
-                                    inlineError = res.summary
-                                }
-                            } catch (e: Exception) {
-                                inlineError = e.message ?: "${preset.label} preset failed."
-                            } finally {
-                                runningCinemaPreset = null
-                            }
-                        }
                     },
                 )
             }
@@ -1272,12 +1237,14 @@ internal fun LightingSetupScreen(
 private fun SpotlightShadowControlCard(
     shadowState: SpotlightShadowState,
     mappings: Map<String, SpotlightSceneMapping>,
+    tvGuideMapping: TvGuideSceneMapping,
     discoveredSceneCount: Int,
     isSyncingScenes: Boolean,
     busyPresetKey: String?,
     onPressPreset: (SpotlightPreset) -> Unit,
     onSyncScenes: () -> Unit,
     onEditPreset: (SpotlightPreset) -> Unit,
+    onEditTvGuide: () -> Unit,
 ) {
     var showInlineMapping by rememberSaveable { mutableStateOf(false) }
     val mappedCount = SpotlightPreset.entries.count { mappings[it.key]?.isMapped == true }
@@ -1439,49 +1406,111 @@ private fun SpotlightShadowControlCard(
                 }
             }
 
-            if (showInlineMapping) {
-                Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+            AnimatedVisibility(visible = showInlineMapping) {
+                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+                    Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                        Text(
+                            text = "Tuya Spotlight Scene ID Mapping",
+                            style = MaterialTheme.typography.titleSmall,
+                            fontWeight = FontWeight.Bold,
+                        )
+                        Text(
+                            text = if (discoveredSceneCount > 0) {
+                                "$discoveredSceneCount Tuya Tap-to-Run scenes loaded • Tap a row to edit"
+                            } else {
+                                "Map each spotlight colour button to its Tuya Tap-to-Run Scene ID"
+                            },
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
+
                     SpotlightPreset.entries.forEach { preset ->
                         val mapping = mappings[preset.key]
                         Row(
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .clip(RoundedCornerShape(8.dp))
+                                .clip(RoundedCornerShape(10.dp))
                                 .clickable { onEditPreset(preset) }
-                                .padding(horizontal = 6.dp, vertical = 5.dp),
+                                .padding(horizontal = 6.dp, vertical = 6.dp),
                             verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            horizontalArrangement = Arrangement.spacedBy(10.dp),
                         ) {
                             Box(
                                 modifier = Modifier
-                                    .size(10.dp)
+                                    .size(12.dp)
                                     .clip(CircleShape)
                                     .background(Color(preset.swatchHex)),
                             )
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    text = preset.label,
+                                    style = MaterialTheme.typography.bodyMedium,
+                                    fontWeight = FontWeight.SemiBold,
+                                )
+                                Text(
+                                    text = if (mapping != null && mapping.isMapped) {
+                                        val label = mapping.tuyaSceneName.ifBlank { mapping.tuyaSceneId }
+                                        "$label (${mapping.tuyaSceneId.take(12)})"
+                                    } else {
+                                        "Not mapped — tap to pick or enter Scene ID"
+                                    },
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = if (mapping?.isMapped == true) BulbOnGold else MaterialTheme.colorScheme.onSurfaceVariant,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                            }
                             Text(
-                                text = preset.label,
+                                text = "Edit ›",
                                 style = MaterialTheme.typography.labelMedium,
-                                fontWeight = FontWeight.SemiBold,
-                            )
-                            Text(
-                                text = if (mapping != null && mapping.isMapped) {
-                                    mapping.tuyaSceneName.ifBlank { mapping.tuyaSceneId }
-                                } else {
-                                    "Not mapped"
-                                },
-                                modifier = Modifier.weight(1f),
-                                style = MaterialTheme.typography.labelSmall,
-                                color = if (mapping?.isMapped == true) BulbOnGold else MaterialTheme.colorScheme.onSurfaceVariant,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis,
-                            )
-                            Text(
-                                text = "Map ›",
-                                style = MaterialTheme.typography.labelSmall,
                                 color = MaterialTheme.colorScheme.primary,
                                 fontWeight = FontWeight.SemiBold,
                             )
                         }
+                    }
+
+                    HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(10.dp))
+                            .clickable(onClick = onEditTvGuide)
+                            .padding(horizontal = 6.dp, vertical = 6.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                    ) {
+                        Text(
+                            text = "📺",
+                            fontSize = 14.sp,
+                        )
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = "TV Guide (Remote & Voice)",
+                                style = MaterialTheme.typography.bodyMedium,
+                                fontWeight = FontWeight.SemiBold,
+                            )
+                            Text(
+                                text = if (tvGuideMapping.isMapped) {
+                                    val label = tvGuideMapping.tuyaSceneName.ifBlank { tvGuideMapping.tuyaSceneId }
+                                    "$label (${tvGuideMapping.tuyaSceneId.take(12)})"
+                                } else {
+                                    "Auto-matches 'tv guide' — tap to pick scene"
+                                },
+                                style = MaterialTheme.typography.labelSmall,
+                                color = if (tvGuideMapping.isMapped) BulbOnGold else MaterialTheme.colorScheme.onSurfaceVariant,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                        }
+                        Text(
+                            text = "Edit ›",
+                            style = MaterialTheme.typography.labelMedium,
+                            color = MaterialTheme.colorScheme.primary,
+                            fontWeight = FontWeight.SemiBold,
+                        )
                     }
                 }
             }
@@ -1662,6 +1691,15 @@ private fun SceneManagementCard(
                                     maxLines = 1,
                                     overflow = TextOverflow.Ellipsis,
                                 )
+                                if (CinemaPreset.isDuplicateSavedSceneName(scene.name)) {
+                                    Text(
+                                        text = "Hidden on Lighting page (covered by Cinema Genre Presets)",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                    )
+                                }
                                 if (scene.offlineBulbNames.isNotEmpty()) {
                                     Text(
                                         text = "Flagged offline: ${scene.offlineBulbNames.joinToString()}",
@@ -2044,149 +2082,6 @@ private fun RgbColorControlSection(
 }
 
 @Composable
-private fun TuyaSpotlightMappingCard(
-    mappings: Map<String, SpotlightSceneMapping>,
-    tvGuideMapping: TvGuideSceneMapping,
-    discoveredSceneCount: Int,
-    isSyncing: Boolean,
-    onSyncScenes: () -> Unit,
-    onEditPreset: (SpotlightPreset) -> Unit,
-    onEditTvGuide: () -> Unit,
-) {
-    Card(
-        modifier = Modifier.fillMaxWidth(),
-        shape = RoundedCornerShape(18.dp),
-        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
-        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
-    ) {
-        Column(
-            modifier = Modifier.padding(14.dp),
-            verticalArrangement = Arrangement.spacedBy(8.dp),
-        ) {
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.SpaceBetween,
-            ) {
-                Column(modifier = Modifier.weight(1f)) {
-                    Text(
-                        text = "Tuya Spotlight Scene ID Mapping",
-                        style = MaterialTheme.typography.titleSmall,
-                        fontWeight = FontWeight.Bold,
-                    )
-                    Text(
-                        text = if (discoveredSceneCount > 0) {
-                            "$discoveredSceneCount Tuya Tap-to-Run scenes loaded"
-                        } else {
-                            "Map each spotlight colour button to its Tuya Tap-to-Run Scene ID"
-                        },
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    )
-                }
-                OutlinedButton(
-                    onClick = onSyncScenes,
-                    enabled = !isSyncing,
-                    shape = RoundedCornerShape(10.dp),
-                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp),
-                ) {
-                    if (isSyncing) {
-                        CircularProgressIndicator(modifier = Modifier.size(14.dp), strokeWidth = 2.dp)
-                    } else {
-                        Text("Sync Tuya Scenes", fontSize = 11.sp, fontWeight = FontWeight.SemiBold)
-                    }
-                }
-            }
-
-            SpotlightPreset.entries.forEach { preset ->
-                val mapping = mappings[preset.key]
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .clip(RoundedCornerShape(10.dp))
-                        .clickable { onEditPreset(preset) }
-                        .padding(vertical = 6.dp, horizontal = 4.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(10.dp),
-                ) {
-                    Box(
-                        modifier = Modifier
-                            .size(12.dp)
-                            .clip(CircleShape)
-                            .background(Color(preset.swatchHex)),
-                    )
-                    Column(modifier = Modifier.weight(1f)) {
-                        Text(
-                            text = preset.label,
-                            style = MaterialTheme.typography.bodyMedium,
-                            fontWeight = FontWeight.SemiBold,
-                        )
-                        Text(
-                            text = if (mapping != null && mapping.isMapped) {
-                                val label = mapping.tuyaSceneName.ifBlank { mapping.tuyaSceneId }
-                                "$label (${mapping.tuyaSceneId.take(12)})"
-                            } else {
-                                "Not mapped — tap to pick or enter Scene ID"
-                            },
-                            style = MaterialTheme.typography.labelSmall,
-                            color = if (mapping?.isMapped == true) BulbOnGold else MaterialTheme.colorScheme.onSurfaceVariant,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                        )
-                    }
-                    Text(
-                        text = "Edit ›",
-                        style = MaterialTheme.typography.labelMedium,
-                        color = MaterialTheme.colorScheme.primary,
-                    )
-                }
-            }
-
-            HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
-
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .clip(RoundedCornerShape(10.dp))
-                    .clickable(onClick = onEditTvGuide)
-                    .padding(vertical = 6.dp, horizontal = 4.dp),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(10.dp),
-            ) {
-                Text(
-                    text = "📺",
-                    fontSize = 14.sp,
-                )
-                Column(modifier = Modifier.weight(1f)) {
-                    Text(
-                        text = "TV Guide (Remote & Voice)",
-                        style = MaterialTheme.typography.bodyMedium,
-                        fontWeight = FontWeight.SemiBold,
-                    )
-                    Text(
-                        text = if (tvGuideMapping.isMapped) {
-                            val label = tvGuideMapping.tuyaSceneName.ifBlank { tvGuideMapping.tuyaSceneId }
-                            "$label (${tvGuideMapping.tuyaSceneId.take(12)})"
-                        } else {
-                            "Auto-matches 'tv guide' — tap to pick scene"
-                        },
-                        style = MaterialTheme.typography.labelSmall,
-                        color = if (tvGuideMapping.isMapped) BulbOnGold else MaterialTheme.colorScheme.onSurfaceVariant,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                    )
-                }
-                Text(
-                    text = "Edit ›",
-                    style = MaterialTheme.typography.labelMedium,
-                    color = MaterialTheme.colorScheme.primary,
-                )
-            }
-        }
-    }
-}
-
-@Composable
 private fun SpotlightMappingEditorDialog(
     preset: SpotlightPreset,
     currentMapping: SpotlightSceneMapping?,
@@ -2343,10 +2238,7 @@ private fun TuyaSceneMappingEditorDialog(
 private fun CinemaMacroSetupCard(
     config: CinemaMacroConfig,
     savedScenes: List<SavedLightingScene>,
-    activePreset: CinemaPreset?,
-    runningPreset: CinemaPreset?,
     onUpdateConfig: (CinemaMacroConfig) -> Unit,
-    onRunGenrePreset: (CinemaPreset) -> Unit,
 ) {
     val selectedSceneLabel = savedScenes.firstOrNull { it.id == config.savedSceneId }?.name
         ?: "Dim Living Room Bulbs (default)"
@@ -2463,73 +2355,6 @@ private fun CinemaMacroSetupCard(
                         contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
                         shape = RoundedCornerShape(8.dp),
                     ) { Text("+", fontWeight = FontWeight.Bold) }
-                }
-            }
-
-            HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
-
-            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                Text(
-                    text = "Genre Presets (Big, Little, Spots & Brothers)",
-                    style = MaterialTheme.typography.bodySmall,
-                    fontWeight = FontWeight.SemiBold,
-                )
-                Text(
-                    text = "Designated flash target: Big Lamp • Little Lamp stays static on preset colour.",
-                    style = MaterialTheme.typography.labelSmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                )
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                ) {
-                    CinemaPreset.entries.forEach { preset ->
-                        val swatch = Color(preset.swatchHex)
-                        val selected = activePreset == preset
-                        val busy = runningPreset == preset
-                        Surface(
-                            modifier = Modifier
-                                .weight(1f)
-                                .clip(RoundedCornerShape(10.dp))
-                                .clickable(enabled = runningPreset == null) { onRunGenrePreset(preset) },
-                            shape = RoundedCornerShape(10.dp),
-                            color = if (selected) swatch.copy(alpha = 0.24f) else swatch.copy(alpha = 0.10f),
-                            border = BorderStroke(
-                                width = if (selected) 1.5.dp else 1.dp,
-                                color = if (selected) swatch else swatch.copy(alpha = 0.45f),
-                            ),
-                        ) {
-                            Row(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .padding(horizontal = 8.dp, vertical = 9.dp),
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.Center,
-                            ) {
-                                if (busy) {
-                                    CircularProgressIndicator(
-                                        modifier = Modifier.size(12.dp),
-                                        strokeWidth = 2.dp,
-                                        color = swatch,
-                                    )
-                                } else {
-                                    Box(
-                                        modifier = Modifier
-                                            .size(9.dp)
-                                            .clip(CircleShape)
-                                            .background(swatch),
-                                    )
-                                }
-                                Spacer(modifier = Modifier.width(5.dp))
-                                Text(
-                                    text = "${preset.label}",
-                                    style = MaterialTheme.typography.labelMedium,
-                                    fontWeight = FontWeight.Bold,
-                                    maxLines = 1,
-                                )
-                            }
-                        }
-                    }
                 }
             }
 

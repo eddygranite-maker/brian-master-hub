@@ -176,6 +176,10 @@ class GeminiLiveToolsTest {
         assertTrue(prompt.contains("BBC iPlayer"))
         assertTrue(prompt.contains("Paramount+"))
         assertTrue(prompt.contains("Blaze"))
+        assertTrue(prompt.contains("jungle"))
+        assertTrue(prompt.contains("underwater"))
+        assertTrue(prompt.contains("Wildlife"))
+        assertTrue(prompt.contains("Docs"))
     }
 
     @Test

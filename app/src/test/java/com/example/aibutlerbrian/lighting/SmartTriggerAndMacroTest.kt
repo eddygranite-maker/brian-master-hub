@@ -156,4 +156,46 @@ class SmartTriggerAndMacroTest {
         assertEquals("b2", MacroRunner.findBrothersTuyaScene(CinemaPreset.DOCS, scenes)?.id)
         assertEquals("b3", MacroRunner.findBrothersTuyaScene(CinemaPreset.WILDLIFE, scenes)?.id)
     }
+
+    @Test
+    fun cinemaPresetAliases_mapJungleToWildlifeAndUnderwaterToDocs_andIdentifyDuplicateSavedScenes() {
+        assertEquals(CinemaPreset.WILDLIFE, CinemaPreset.fromName("jungle"))
+        assertEquals(CinemaPreset.WILDLIFE, CinemaPreset.fromName("jungle lighting"))
+        assertEquals(CinemaPreset.WILDLIFE, CinemaPreset.fromName("Wildlife"))
+        assertEquals(CinemaPreset.DOCS, CinemaPreset.fromName("underwater"))
+        assertEquals(CinemaPreset.DOCS, CinemaPreset.fromName("underwater lighting"))
+        assertEquals(CinemaPreset.DOCS, CinemaPreset.fromName("under water"))
+        assertEquals(CinemaPreset.DOCS, CinemaPreset.fromName("Docs"))
+        assertEquals(CinemaPreset.HORROR, CinemaPreset.fromName("Horror"))
+        assertNull(CinemaPreset.fromName("doctor appointment"))
+
+        assertEquals(CinemaPreset.WILDLIFE, CinemaPreset.fromVoiceSceneAlias("jungle"))
+        assertEquals(CinemaPreset.WILDLIFE, CinemaPreset.fromVoiceSceneAlias("jungle lighting"))
+        assertEquals(CinemaPreset.WILDLIFE, CinemaPreset.fromVoiceSceneAlias("turn on jungle lighting"))
+        assertEquals(CinemaPreset.WILDLIFE, CinemaPreset.fromVoiceSceneAlias("turn jungle lighting on"))
+        assertEquals(CinemaPreset.WILDLIFE, CinemaPreset.fromVoiceSceneAlias("wildlife mode"))
+        assertEquals(CinemaPreset.DOCS, CinemaPreset.fromVoiceSceneAlias("underwater"))
+        assertEquals(CinemaPreset.DOCS, CinemaPreset.fromVoiceSceneAlias("underwater lighting"))
+        assertEquals(CinemaPreset.DOCS, CinemaPreset.fromVoiceSceneAlias("activate underwater mode"))
+        assertEquals(CinemaPreset.DOCS, CinemaPreset.fromVoiceSceneAlias("docs"))
+        assertEquals(CinemaPreset.HORROR, CinemaPreset.fromVoiceSceneAlias("horror"))
+        assertEquals(CinemaPreset.HORROR, CinemaPreset.fromVoiceSceneAlias("horror lighting"))
+        assertNull(CinemaPreset.fromVoiceSceneAlias("turn off jungle lighting"))
+        assertNull(CinemaPreset.fromVoiceSceneAlias("red"))
+        assertNull(CinemaPreset.fromVoiceSceneAlias("blue"))
+        assertNull(CinemaPreset.fromVoiceSceneAlias("green"))
+
+        assertTrue(CinemaPreset.isDuplicateSavedSceneName("horror"))
+        assertTrue(CinemaPreset.isDuplicateSavedSceneName("Horror"))
+        assertTrue(CinemaPreset.isDuplicateSavedSceneName("jungle"))
+        assertTrue(CinemaPreset.isDuplicateSavedSceneName("Jungle Lighting"))
+        assertTrue(CinemaPreset.isDuplicateSavedSceneName("underwater"))
+        assertTrue(CinemaPreset.isDuplicateSavedSceneName("Underwater"))
+        assertTrue(CinemaPreset.isDuplicateSavedSceneName("Docs"))
+        assertTrue(CinemaPreset.isDuplicateSavedSceneName("Wildlife"))
+        assertFalse(CinemaPreset.isDuplicateSavedSceneName("Cosy Evening"))
+        assertFalse(CinemaPreset.isDuplicateSavedSceneName("Movie Night"))
+        assertFalse(CinemaPreset.isDuplicateSavedSceneName("Evening"))
+        assertFalse(CinemaPreset.isDuplicateSavedSceneName("Reading"))
+    }
 }

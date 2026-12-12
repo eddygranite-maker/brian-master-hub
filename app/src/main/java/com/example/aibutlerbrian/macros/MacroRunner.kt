@@ -104,17 +104,86 @@ enum class CinemaPreset(
         get() = (hsv.third / 10).coerceIn(1, 100)
 
     companion object {
+        private val DOC_WORD_REGEX = Regex("""\bdocs?\b""")
+        private val NON_ALPHANUMERIC_REGEX = Regex("[^a-z0-9\\s]")
+        private val MULTI_SPACE_REGEX = Regex("\\s+")
+        private val VOICE_LEADING_VERBS = Regex(
+            """^(?:(?:turn|switch|put)\s+on|set|activate|start|enable|run|use)\s+"""
+        )
+        private val VOICE_LEADING_TURN_TARGET = Regex("""^(?:turn|switch|put)\s+(.+?)\s+on$""")
+        private val VOICE_TRAILING_SCENE_SUFFIX = Regex(
+            """(?:\s+(?:lighting|lights|light|mode|preset|scene|theme))+$"""
+        )
+
+        private fun normalizeAlias(raw: String): String = raw
+            .trim()
+            .lowercase(Locale.UK)
+            .replace(NON_ALPHANUMERIC_REGEX, " ")
+            .replace(MULTI_SPACE_REGEX, " ")
+            .trim()
+
         fun fromId(id: String?): CinemaPreset? =
             entries.firstOrNull { it.id.equals(id?.trim(), ignoreCase = true) }
 
         fun fromName(raw: String): CinemaPreset? {
-            val norm = raw.trim().lowercase(Locale.UK)
+            val norm = normalizeAlias(raw)
+            if (norm.isEmpty()) return null
             return when {
                 norm in setOf("horror", "scary", "red") || norm.contains("horror") -> HORROR
-                norm in setOf("docs", "doc", "documentary", "documentaries", "blue") || norm.contains("doc") -> DOCS
-                norm in setOf("wildlife", "nature", "green") || norm.contains("wildlife") -> WILDLIFE
+                norm in setOf("docs", "doc", "documentary", "documentaries", "blue", "underwater", "under water") ||
+                    norm.contains("underwater") ||
+                    norm.contains("under water") ||
+                    norm.contains("documentar") ||
+                    DOC_WORD_REGEX.containsMatchIn(norm) -> DOCS
+                norm in setOf("wildlife", "nature", "green", "jungle") ||
+                    norm.contains("wildlife") ||
+                    norm.contains("jungle") -> WILDLIFE
                 else -> null
             }
+        }
+
+        /**
+         * Resolves voice/concierge scene phrases (e.g. "jungle", "jungle lighting", "underwater",
+         * "wildlife mode", "docs", "horror") without matching bare colour words or "off" commands.
+         */
+        fun fromVoiceSceneAlias(raw: String): CinemaPreset? {
+            var norm = normalizeAlias(raw)
+            if (norm.isEmpty()) return null
+            if (Regex("""\boff\b""").containsMatchIn(norm)) return null
+
+            VOICE_LEADING_TURN_TARGET.matchEntire(norm)?.let { match ->
+                norm = match.groupValues[1].trim()
+            }
+            norm = norm.replace(VOICE_LEADING_VERBS, "").trim()
+            norm = norm.replace(Regex("""^(?:the|my)\s+"""), "").trim()
+            norm = norm.replace(VOICE_TRAILING_SCENE_SUFFIX, "").trim()
+            if (norm.isEmpty()) return null
+
+            return when (norm) {
+                "horror", "scary" -> HORROR
+                "docs", "doc", "documentary", "documentaries", "underwater", "under water" -> DOCS
+                "wildlife", "nature", "jungle" -> WILDLIFE
+                else -> null
+            }
+        }
+
+        /**
+         * Returns true when a Saved Scene name duplicates one of the built-in Cinema Genre Presets
+         * (Horror -> Red, Docs -> Blue / underwater, Wildlife -> Green / jungle) so the daily
+         * Lighting screen does not render redundant cards.
+         */
+        fun isDuplicateSavedSceneName(sceneName: String): Boolean {
+            val norm = normalizeAlias(sceneName)
+                .replace(VOICE_TRAILING_SCENE_SUFFIX, "")
+                .trim()
+            return norm in setOf(
+                "horror",
+                "jungle",
+                "underwater",
+                "under water",
+                "docs",
+                "wildlife",
+            )
         }
     }
 }
@@ -252,11 +321,14 @@ object MacroRunner {
     private val leproClient by lazy { LeproCloudClient() }
 
     suspend fun runMacroByName(context: Context, macroName: String): MacroRunResult {
+        CinemaPreset.fromName(macroName)?.let { preset ->
+            return runCinemaPreset(context, preset)
+        }
         val type = MacroType.fromName(macroName)
             ?: return MacroRunResult(
                 macro = MacroType.CINEMA,
                 success = false,
-                summary = "Unknown macro '$macroName'. Supported macros are 'cinema' and 'goodnight'.",
+                summary = "Unknown macro '$macroName'. Supported macros are 'cinema', 'goodnight', 'horror', 'docs' (underwater), and 'wildlife' (jungle).",
             )
         return when (type) {
             MacroType.CINEMA -> runCinemaMode(context)

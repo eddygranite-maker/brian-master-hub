@@ -13,6 +13,8 @@ import com.example.aibutlerbrian.lepro.LeproDevice
 import com.example.aibutlerbrian.lepro.LeproPrefs
 import com.example.aibutlerbrian.lighting.LightingAutomation
 import com.example.aibutlerbrian.lighting.LightingAutomationManager
+import com.example.aibutlerbrian.macros.CinemaPreset
+import com.example.aibutlerbrian.macros.MacroRunner
 import com.example.aibutlerbrian.tuya.LightingRoom
 import com.example.aibutlerbrian.tuya.TuyaCloudClient
 import com.example.aibutlerbrian.tuya.TuyaCredentials
@@ -38,6 +40,7 @@ enum class BrianVoiceScene(val displayName: String) {
 
 enum class BrianVoiceIntent {
     SCENE,
+    CINEMA_PRESET,
     CINEMA_ON,
     CINEMA_OFF,
     INTERMISSION,
@@ -60,6 +63,7 @@ enum class BrianVoiceIntent {
 
 sealed class BrianVoiceCommand(val intent: BrianVoiceIntent) {
     data class Scene(val scene: BrianVoiceScene) : BrianVoiceCommand(BrianVoiceIntent.SCENE)
+    data class CinemaPresetCommand(val preset: CinemaPreset) : BrianVoiceCommand(BrianVoiceIntent.CINEMA_PRESET)
     data object CinemaOn : BrianVoiceCommand(BrianVoiceIntent.CINEMA_ON)
     data object CinemaOff : BrianVoiceCommand(BrianVoiceIntent.CINEMA_OFF)
     data object Intermission : BrianVoiceCommand(BrianVoiceIntent.INTERMISSION)
@@ -101,6 +105,7 @@ sealed class BrianVoiceCommand(val intent: BrianVoiceIntent) {
 
     internal fun describe(): String = when (this) {
         is Scene -> "Scene(${scene.displayName})"
+        is CinemaPresetCommand -> "CinemaPreset(${preset.label})"
         CinemaOn -> "CinemaOn"
         CinemaOff -> "CinemaOff"
         Intermission -> "Intermission"
@@ -388,6 +393,11 @@ object BrianVoiceCommandRouter {
 
         // 2. TV App Launch (e.g. "open Discovery Plus" / "discovery+" -> com.discovery.dplay)
         matchTvAppLaunch(text)?.let { return it }
+
+        // 2b. Cinema Genre Presets (Horror -> Red, Docs/Underwater -> Blue, Wildlife/Jungle -> Green)
+        CinemaPreset.fromVoiceSceneAlias(text)?.let { preset ->
+            return BrianVoiceCommand.CinemaPresetCommand(preset)
+        }
 
         // 3. TV Power (routed to Tuya IR blaster)
         TV_POWER_ACTION_FIRST.matchEntire(text)?.let { match ->
@@ -746,6 +756,16 @@ object BrianVoiceCommandRouter {
             when (command) {
                 is BrianVoiceCommand.Scene -> {
                     executeScene(appContext, command, transcript)
+                }
+
+                is BrianVoiceCommand.CinemaPresetCommand -> {
+                    val result = MacroRunner.runCinemaPreset(appContext, command.preset)
+                    BrianVoiceRouteResult(
+                        intent = command.intent,
+                        transcript = transcript,
+                        message = result.summary,
+                        success = result.success,
+                    )
                 }
 
                 BrianVoiceCommand.CinemaOn -> {

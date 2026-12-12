@@ -5,6 +5,7 @@ import com.example.aibutlerbrian.androidtv.RemoteMessage
 import com.example.aibutlerbrian.lighting.AutomationTargetScope
 import com.example.aibutlerbrian.lighting.LightingAutomation
 import com.example.aibutlerbrian.lighting.LightingAutomationManager
+import com.example.aibutlerbrian.macros.CinemaPreset
 import com.example.aibutlerbrian.tuya.LightingRoom
 import com.example.aibutlerbrian.tuya.TuyaIrKey
 import com.example.aibutlerbrian.tuya.TuyaIrRemoteInfo
@@ -42,6 +43,51 @@ class BrianVoiceCommandRouterTest {
         assertEquals(BrianVoiceCommand.Scene(BrianVoiceScene.FILMS), BrianVoiceCommandRouter.matchCommand("film mode"))
         assertEquals(BrianVoiceCommand.Scene(BrianVoiceScene.FILMS), BrianVoiceCommandRouter.matchCommand("movie mode"))
         assertEquals(BrianVoiceCommand.Scene(BrianVoiceScene.FILMS), BrianVoiceCommandRouter.matchCommand("Hey Brian, Movie Mode"))
+    }
+
+    @Test
+    fun matchesGenrePresetVoiceAliasesIncludingJungleAndUnderwater() {
+        assertEquals(
+            BrianVoiceCommand.CinemaPresetCommand(CinemaPreset.WILDLIFE),
+            BrianVoiceCommandRouter.matchCommand("jungle"),
+        )
+        assertEquals(
+            BrianVoiceCommand.CinemaPresetCommand(CinemaPreset.WILDLIFE),
+            BrianVoiceCommandRouter.matchCommand("jungle lighting"),
+        )
+        assertEquals(
+            BrianVoiceCommand.CinemaPresetCommand(CinemaPreset.WILDLIFE),
+            BrianVoiceCommandRouter.matchCommand("Hey Brian, turn on jungle lighting please"),
+        )
+        assertEquals(
+            BrianVoiceCommand.CinemaPresetCommand(CinemaPreset.WILDLIFE),
+            BrianVoiceCommandRouter.matchCommand("wildlife"),
+        )
+        assertEquals(
+            BrianVoiceCommand.CinemaPresetCommand(CinemaPreset.DOCS),
+            BrianVoiceCommandRouter.matchCommand("underwater"),
+        )
+        assertEquals(
+            BrianVoiceCommand.CinemaPresetCommand(CinemaPreset.DOCS),
+            BrianVoiceCommandRouter.matchCommand("Hey Brian, underwater lighting"),
+        )
+        assertEquals(
+            BrianVoiceCommand.CinemaPresetCommand(CinemaPreset.DOCS),
+            BrianVoiceCommandRouter.matchCommand("docs mode"),
+        )
+        assertEquals(
+            BrianVoiceCommand.CinemaPresetCommand(CinemaPreset.HORROR),
+            BrianVoiceCommandRouter.matchCommand("horror lighting"),
+        )
+        // TV app launches like DocPlay & Red Bull TV remain unaffected
+        assertEquals(
+            BrianVoiceCommand.TvAppLaunch("DocPlay", "https://www.docplay.com"),
+            BrianVoiceCommandRouter.matchCommand("open docplay"),
+        )
+        assertEquals(
+            BrianVoiceCommand.TvAppLaunch("Red Bull TV", "https://www.redbull.com/tv"),
+            BrianVoiceCommandRouter.matchCommand("open red bull"),
+        )
     }
 
     @Test

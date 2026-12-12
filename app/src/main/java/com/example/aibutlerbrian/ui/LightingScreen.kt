@@ -147,6 +147,9 @@ internal fun LightingScreen(
     val scope = rememberCoroutineScope()
 
     val savedScenes by LightingSceneStore.scenes.collectAsState()
+    val visibleSavedScenes = remember(savedScenes) {
+        savedScenes.filterNot { CinemaPreset.isDuplicateSavedSceneName(it.name) }
+    }
     val spotlightShadow by LightingSceneStore.spotlightShadowState.collectAsState()
     val cinemaBangState by CinemaBangService.state.collectAsState()
 
@@ -571,7 +574,7 @@ internal fun LightingScreen(
                     text = when {
                         !anyConfigured -> "Open Setup to connect Tuya or Lepro+"
                         isRefreshing -> "Syncing lights…"
-                        else -> "$totalLightCount ${if (totalLightCount == 1) "light" else "lights"} • ${savedScenes.size} ${if (savedScenes.size == 1) "scene" else "scenes"}"
+                        else -> "$totalLightCount ${if (totalLightCount == 1) "light" else "lights"} • ${visibleSavedScenes.size} ${if (visibleSavedScenes.size == 1) "scene" else "scenes"}"
                     },
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
@@ -894,7 +897,7 @@ internal fun LightingScreen(
                 }
             }
 
-            if (savedScenes.isEmpty()) {
+            if (visibleSavedScenes.isEmpty()) {
                 item(key = "scenes_empty") {
                     Card(
                         onClick = onOpenSetup,
@@ -912,12 +915,12 @@ internal fun LightingScreen(
                         ) {
                             Column(modifier = Modifier.weight(1f)) {
                                 Text(
-                                    text = "No saved scenes yet",
+                                    text = "No custom saved scenes yet",
                                     style = MaterialTheme.typography.titleSmall,
                                     fontWeight = FontWeight.SemiBold,
                                 )
                                 Text(
-                                    text = "Open Setup to dial in lights and snapshot a scene.",
+                                    text = "Open Setup to dial in lights and snapshot a custom scene.",
                                     style = MaterialTheme.typography.bodySmall,
                                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                                 )
@@ -931,7 +934,7 @@ internal fun LightingScreen(
                     }
                 }
             } else {
-                val sceneRows = savedScenes.chunked(2)
+                val sceneRows = visibleSavedScenes.chunked(2)
                 items(sceneRows, key = { row -> row.joinToString("_") { it.id } }) { rowScenes ->
                     Row(
                         modifier = Modifier.fillMaxWidth(),
