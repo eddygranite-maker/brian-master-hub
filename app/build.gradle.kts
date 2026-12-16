@@ -32,7 +32,7 @@ android {
         val geminiLiveModel = (
             localProps.getProperty("GEMINI_LIVE_MODEL")?.takeIf { it.isNotBlank() }
                 ?: providers.gradleProperty("GEMINI_LIVE_MODEL").orNull?.takeIf { it.isNotBlank() }
-                ?: "models/gemini-2.5-flash-native-audio-latest"
+                ?: "models/gemini-2.5-flash-native-audio-preview"
             ).trim()
         buildConfigField("String", "GEMINI_API_KEY", "\"" + geminiApiKey.escapeForBuildConfig() + "\"")
         buildConfigField("String", "GEMINI_LIVE_MODEL", "\"" + geminiLiveModel.escapeForBuildConfig() + "\"")

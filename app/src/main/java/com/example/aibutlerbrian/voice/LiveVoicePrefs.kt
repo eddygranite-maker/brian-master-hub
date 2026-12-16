@@ -27,7 +27,7 @@ object LiveVoicePrefs {
     private const val KEY_API_KEY = "gemini_api_key_override"
     private const val KEY_VOICE_NAME = "gemini_voice_name"
 
-    const val DEFAULT_MODEL = "models/gemini-2.5-flash-native-audio-latest"
+    const val DEFAULT_MODEL = "models/gemini-2.5-flash-native-audio-preview"
     const val DEFAULT_VOICE = "Charon"
     val AVAILABLE_VOICES = listOf("Charon", "Fenrir", "Puck", "Kore", "Aoede")
 

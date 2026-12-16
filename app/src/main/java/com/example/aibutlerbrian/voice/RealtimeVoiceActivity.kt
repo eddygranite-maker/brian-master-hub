@@ -16,6 +16,7 @@ import android.util.Log
 import android.view.WindowManager
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
@@ -49,17 +50,15 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.core.content.ContextCompat
 import androidx.lifecycle.lifecycleScope
+import com.example.aibutlerbrian.BuildConfig
 import com.example.aibutlerbrian.ui.theme.AIButlerBrianTheme
 import java.util.concurrent.Executors
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicInteger
 import kotlin.math.max
-import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.async
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
-import kotlinx.coroutines.withContext
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import okhttp3.Response
@@ -69,10 +68,14 @@ import okio.ByteString
 import org.json.JSONArray
 import org.json.JSONObject
 
+private const val GEMINI_LIVE_MODEL = "models/gemini-2.5-flash-native-audio-preview"
+private const val GEMINI_LIVE_WS_BASE =
+    "wss://generativelanguage.googleapis.com/ws/google.ai.generativelanguage.v1beta.GenerativeService.BidiGenerateContent"
+
 /**
  * Direct standalone Gemini Live API voice screen ("Talk to Brian" / Live Voice).
- * Connects directly to Google's BidiGenerateContent WebSocket using GEMINI_API_KEY
- * compiled from local.properties (or an optional in-app key override) — no custom server needed.
+ * Connects directly to Google's BidiGenerateContent WebSocket using BuildConfig.GEMINI_API_KEY
+ * from local.properties (or an optional in-app override) — no custom server required.
  */
 class RealtimeVoiceActivity : ComponentActivity() {
     private var statusText by mutableStateOf("Preparing Gemini Live Voice…")
@@ -109,6 +112,19 @@ class RealtimeVoiceActivity : ComponentActivity() {
     private var userTranscript = StringBuilder()
     private val playbackGeneration = AtomicInteger(0)
 
+    private val micPermissionLauncher = registerForActivityResult(
+        ActivityResultContracts.RequestPermission(),
+    ) { granted ->
+        if (granted) {
+            startLiveSession()
+        } else {
+            showError(
+                title = "Microphone Permission Denied",
+                detail = "RECORD_AUDIO permission was denied. Allow microphone access in Android Settings, then reopen Talk to Brian.",
+            )
+        }
+    }
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
@@ -131,36 +147,48 @@ class RealtimeVoiceActivity : ComponentActivity() {
             }
         }
 
-        if (ContextCompat.checkSelfPermission(this, Manifest.permission.RECORD_AUDIO) !=
-            PackageManager.PERMISSION_GRANTED
-        ) {
-            statusText = "Microphone permission needed"
-            transcriptText = "Allow microphone access for AI Brian, then reopen Live Voice."
+        val hasMicPermission = ContextCompat.checkSelfPermission(
+            this,
+            Manifest.permission.RECORD_AUDIO,
+        ) == PackageManager.PERMISSION_GRANTED
+
+        if (!hasMicPermission) {
+            statusText = "Requesting microphone permission…"
+            transcriptText = "Please allow microphone access so Brian can hear you."
+            micPermissionLauncher.launch(Manifest.permission.RECORD_AUDIO)
             return
         }
 
+        startLiveSession()
+    }
+
+    private fun startLiveSession() {
         val voiceConfig = LiveVoicePrefs.load(this)
-        if (!voiceConfig.isConfigured) {
+        val effectiveKey = voiceConfig.apiKey.ifBlank { BuildConfig.GEMINI_API_KEY.trim() }
+        if (effectiveKey.isBlank()) {
             showError(
-                "Gemini API key not configured. Add GEMINI_API_KEY to local.properties (or open Brian → Settings → Gemini Live Voice)."
+                title = "Missing GEMINI_API_KEY",
+                detail = "Missing GEMINI_API_KEY in local.properties",
             )
             return
         }
 
+        val resolvedConfig = voiceConfig.copy(
+            apiKey = effectiveKey,
+            model = voiceConfig.model.ifBlank { GEMINI_LIVE_MODEL },
+        )
+
         lifecycleScope.launch {
             try {
-                // Load live light names, spotlight colours & saved scenes in parallel with the
-                // brief pause that lets the wake-word AudioRecord release the microphone cleanly.
-                val contextDeferred = async(Dispatchers.IO) {
-                    GeminiLiveTools.loadSessionContext(this@RealtimeVoiceActivity)
-                }
-                delay(500)
-                val sessionContext = contextDeferred.await()
-                if (!isFinishing && !isDestroyed) {
-                    connectGeminiLive(voiceConfig, sessionContext)
-                }
+                // Brief pause so the wake-word AudioRecord releases the microphone cleanly.
+                delay(450)
+                connectGeminiLive(resolvedConfig)
             } catch (error: Exception) {
-                showError(error.message ?: "Brian could not start Gemini Live Voice.")
+                showError(
+                    title = "Startup Exception (${error.javaClass.simpleName})",
+                    detail = error.message ?: error.toString(),
+                    throwable = error,
+                )
             }
         }
     }
@@ -186,12 +214,10 @@ class RealtimeVoiceActivity : ComponentActivity() {
         super.onDestroy()
     }
 
-    private fun connectGeminiLive(
-        config: GeminiLiveConfig,
-        sessionContext: GeminiLiveSessionContext,
-    ) {
+    private fun connectGeminiLive(config: GeminiLiveConfig) {
         statusText = "Connecting to Gemini Live…"
-        val url = GEMINI_LIVE_WS_BASE + "?key=" + Uri.encode(config.apiKey)
+        transcriptText = "Opening direct WebSocket (${config.model})…"
+        val url = "$GEMINI_LIVE_WS_BASE?key=${Uri.encode(config.apiKey)}"
         val request = Request.Builder()
             .url(url)
             .build()
@@ -199,9 +225,19 @@ class RealtimeVoiceActivity : ComponentActivity() {
         webSocket = httpClient.newWebSocket(request, object : WebSocketListener() {
             override fun onOpen(webSocket: WebSocket, response: Response) {
                 this@RealtimeVoiceActivity.webSocket = webSocket
-                Log.d(TAG, "Gemini Live WebSocket opened; sending setup for ${config.model}")
-                val setupPayload = buildSetupPayload(config, sessionContext)
-                webSocket.send(setupPayload.toString())
+                Log.d(TAG, "Gemini Live WebSocket opened (HTTP ${response.code}); sending setup for ${config.model}")
+                val setupPayload = buildSetupPayload(config)
+                val sent = webSocket.send(setupPayload.toString())
+                if (!sent) {
+                    runOnUiThread {
+                        if (!isFinishing) {
+                            showError(
+                                title = "Setup Send Failed",
+                                detail = "WebSocket opened (HTTP ${response.code}), but sending the JSON setup message failed.",
+                            )
+                        }
+                    }
+                }
             }
 
             override fun onMessage(webSocket: WebSocket, text: String) {
@@ -216,35 +252,52 @@ class RealtimeVoiceActivity : ComponentActivity() {
             }
 
             override fun onFailure(webSocket: WebSocket, t: Throwable, response: Response?) {
-                val httpDetail = response?.let { " (HTTP ${it.code})" }.orEmpty()
-                Log.w(TAG, "Gemini Live WebSocket failure$httpDetail: ${t.message}", t)
+                val httpCode = response?.code
+                val httpMessage = response?.message?.takeIf { it.isNotBlank() }
+                val bodySnippet = runCatching {
+                    response?.body?.string()?.trim()?.take(300)
+                }.getOrNull()?.takeIf { it.isNotBlank() }
+
+                val title = if (httpCode != null) {
+                    "WebSocket Failed (HTTP $httpCode)"
+                } else {
+                    "WebSocket Failed (${t.javaClass.simpleName})"
+                }
+                val detail = buildString {
+                    if (httpCode != null) {
+                        append("HTTP $httpCode")
+                        if (httpMessage != null) append(" $httpMessage")
+                        append('\n')
+                    }
+                    if (!t.message.isNullOrBlank()) {
+                        append("${t.javaClass.simpleName}: ${t.message}")
+                    } else {
+                        append(t.toString())
+                    }
+                    if (bodySnippet != null) {
+                        append("\nResponse: $bodySnippet")
+                    }
+                }
                 runOnUiThread {
                     if (!isFinishing) {
-                        showError(
-                            "Gemini Live connection failed$httpDetail. ${t.message ?: "Check your internet connection and API key."}"
-                        )
+                        showError(title = title, detail = detail, throwable = t)
                     }
                 }
             }
 
             override fun onClosing(webSocket: WebSocket, code: Int, reason: String) {
-                Log.d(TAG, "Gemini Live WebSocket closing ($code): $reason")
-                webSocket.close(code, reason)
+                Log.w(TAG, "Gemini Live WebSocket closing (code=$code, reason=$reason)")
             }
 
             override fun onClosed(webSocket: WebSocket, code: Int, reason: String) {
-                Log.d(TAG, "Gemini Live WebSocket closed ($code): $reason")
+                Log.w(TAG, "Gemini Live WebSocket closed (code=$code, reason=$reason)")
                 runOnUiThread {
                     if (!isFinishing) {
-                        val detail = buildString {
-                            if (code != 1000) append(code)
-                            if (reason.isNotBlank()) {
-                                if (isNotEmpty()) append(": ")
-                                append(reason)
-                            }
-                        }
-                        val suffix = detail.takeIf { it.isNotBlank() }?.let { " ($it)" }.orEmpty()
-                        showError("Conversation ended$suffix. Reopen Live Voice to reconnect.")
+                        val reasonText = reason.ifBlank { "No close reason returned by server." }
+                        showError(
+                            title = "WebSocket Closed (Code $code)",
+                            detail = "Close code $code: $reasonText\nModel: ${config.model}",
+                        )
                     }
                 }
             }
@@ -252,26 +305,44 @@ class RealtimeVoiceActivity : ComponentActivity() {
     }
 
     private fun handleRawServerMessage(rawJson: String) {
-        val message = runCatching { JSONObject(rawJson) }.getOrNull() ?: return
+        val message = runCatching { JSONObject(rawJson) }.getOrElse { parseErr ->
+            Log.e(TAG, "Failed to parse Gemini Live frame: ${rawJson.take(250)}", parseErr)
+            return
+        }
         runOnUiThread { handleGeminiEvent(message) }
     }
 
     private fun handleGeminiEvent(event: JSONObject) {
         if (isFinishing || isDestroyed) return
 
+        // Surface explicit server error frames immediately
+        event.optJSONObject("error")?.let { errObj ->
+            val errCode = errObj.optInt("code", -1)
+            val errStatus = errObj.optString("status")
+            val errMsg = errObj.optString("message").ifBlank { errObj.toString() }
+            val title = buildString {
+                append("Gemini API Error")
+                if (errCode > 0) append(" ($errCode)")
+                if (errStatus.isNotBlank()) append(" $errStatus")
+            }
+            showError(title = title, detail = errMsg)
+            return
+        }
+
         // 1. Setup handshake complete -> start streaming mic audio
         if (event.has("setupComplete")) {
             Log.d(TAG, "Gemini Live setupComplete received")
             isConnected = true
             statusText = "Listening"
-            transcriptText = "Speak to Brian — change bulb colours & brightness, set spotlight colours, activate lighting scenes, or control the TV."
+            transcriptText = "Speak to Brian — toggle lights, save Tuya Scene IDs, capture a Lighting Snapshot, or control the TV."
             startNativeAudio()
             return
         }
 
         // 2. Server-sent GoAway warning
         if (event.has("goAway")) {
-            statusText = "Session ending soon"
+            val timeLeft = event.optJSONObject("goAway")?.optString("timeLeft").orEmpty()
+            statusText = if (timeLeft.isNotBlank()) "Session ending ($timeLeft)" else "Session ending soon"
             return
         }
 
@@ -321,7 +392,7 @@ class RealtimeVoiceActivity : ComponentActivity() {
                         }
                     }
                     val textPart = part.optString("text")
-                    if (textPart.isNotBlank() && !part.optBoolean("thought", false) && assistantTranscript.isEmpty()) {
+                    if (textPart.isNotBlank() && assistantTranscript.isEmpty()) {
                         transcriptText = textPart.takeLast(600)
                     }
                 }
@@ -350,9 +421,7 @@ class RealtimeVoiceActivity : ComponentActivity() {
 
                 statusText = GeminiLiveTools.statusLabelForTool(name)
                 val args = call.optJSONObject("args") ?: JSONObject()
-                val result = withContext(Dispatchers.IO) {
-                    GeminiLiveTools.executeToolCall(this@RealtimeVoiceActivity, name, args)
-                }
+                val result = GeminiLiveTools.executeToolCall(this@RealtimeVoiceActivity, name, args)
                 transcriptText = result.message
 
                 val responseItem = JSONObject()
@@ -374,10 +443,7 @@ class RealtimeVoiceActivity : ComponentActivity() {
         }
     }
 
-    private fun buildSetupPayload(
-        config: GeminiLiveConfig,
-        sessionContext: GeminiLiveSessionContext,
-    ): JSONObject {
+    private fun buildSetupPayload(config: GeminiLiveConfig): JSONObject {
         val setup = JSONObject()
             .put("model", config.model)
             .put(
@@ -399,9 +465,7 @@ class RealtimeVoiceActivity : ComponentActivity() {
                 "systemInstruction",
                 JSONObject().put(
                     "parts",
-                    JSONArray().put(
-                        JSONObject().put("text", GeminiLiveTools.buildSystemPrompt(sessionContext))
-                    ),
+                    JSONArray().put(JSONObject().put("text", GeminiLiveTools.buildSystemPrompt())),
                 ),
             )
             .put("inputAudioTranscription", JSONObject())
@@ -426,7 +490,10 @@ class RealtimeVoiceActivity : ComponentActivity() {
             PackageManager.PERMISSION_GRANTED
         ) {
             recording.set(false)
-            showError("Microphone permission is required for Live Voice.")
+            showError(
+                title = "Microphone Permission Missing",
+                detail = "RECORD_AUDIO permission is required before capturing audio.",
+            )
             return
         }
 
@@ -436,7 +503,7 @@ class RealtimeVoiceActivity : ComponentActivity() {
                 AudioFormat.CHANNEL_IN_MONO,
                 AudioFormat.ENCODING_PCM_16BIT,
             )
-            if (minRecordBuffer <= 0) error("Android could not create a microphone buffer.")
+            if (minRecordBuffer <= 0) error("AudioRecord.getMinBufferSize returned $minRecordBuffer.")
 
             val recorder = AudioRecord.Builder()
                 .setAudioSource(MediaRecorder.AudioSource.VOICE_COMMUNICATION)
@@ -451,7 +518,7 @@ class RealtimeVoiceActivity : ComponentActivity() {
                 .build()
             if (recorder.state != AudioRecord.STATE_INITIALIZED) {
                 recorder.release()
-                error("Android could not initialise Brian's microphone.")
+                error("AudioRecord failed to initialize (state=${recorder.state}).")
             }
             audioRecord = recorder
 
@@ -487,7 +554,7 @@ class RealtimeVoiceActivity : ComponentActivity() {
                 .build()
             if (player.state != AudioTrack.STATE_INITIALIZED) {
                 player.release()
-                error("Android could not initialise Brian's speaker audio.")
+                error("AudioTrack failed to initialize (state=${player.state}).")
             }
 
             audioTrack = player
@@ -495,7 +562,7 @@ class RealtimeVoiceActivity : ComponentActivity() {
             recorder.startRecording()
 
             recordExecutor.execute {
-                // 1,600 samples at 16 kHz = 100 ms chunks of 16-bit little-endian PCM
+                // 1,600 samples at 16 kHz = 100 ms chunks of 16-bit little-endian mono PCM
                 val samples = ShortArray(1_600)
                 while (recording.get() && !Thread.currentThread().isInterrupted) {
                     val count = recorder.read(samples, 0, samples.size)
@@ -507,13 +574,13 @@ class RealtimeVoiceActivity : ComponentActivity() {
                         bytes[index * 2] = (sample and 0xff).toByte()
                         bytes[index * 2 + 1] = ((sample shr 8) and 0xff).toByte()
                     }
-                    val audioChunk = JSONObject()
+                    val mediaChunk = JSONObject()
                         .put("mimeType", "audio/pcm;rate=$INPUT_SAMPLE_RATE")
                         .put("data", Base64.encodeToString(bytes, Base64.NO_WRAP))
                     sendEvent(
                         JSONObject().put(
                             "realtimeInput",
-                            JSONObject().put("audio", audioChunk),
+                            JSONObject().put("mediaChunks", JSONArray().put(mediaChunk)),
                         )
                     )
                 }
@@ -522,13 +589,21 @@ class RealtimeVoiceActivity : ComponentActivity() {
             recording.set(false)
             releaseAudio()
             runOnUiThread {
-                showError("Microphone permission was rejected. Enable it in Android Settings.")
+                showError(
+                    title = "Microphone SecurityException",
+                    detail = error.message ?: "RECORD_AUDIO permission was rejected by Android.",
+                    throwable = error,
+                )
             }
         } catch (error: Exception) {
             recording.set(false)
             releaseAudio()
             runOnUiThread {
-                showError(error.message ?: "Native Android audio could not start.")
+                showError(
+                    title = "Audio Error (${error.javaClass.simpleName})",
+                    detail = error.message ?: error.toString(),
+                    throwable = error,
+                )
             }
         }
     }
@@ -591,14 +666,15 @@ class RealtimeVoiceActivity : ComponentActivity() {
         player?.release()
     }
 
-    private fun showError(message: String) {
+    private fun showError(title: String, detail: String, throwable: Throwable? = null) {
+        Log.e(TAG, "$title: $detail", throwable)
         recording.set(false)
         releaseAudio()
         webSocket?.cancel()
         webSocket = null
         isConnected = false
-        statusText = "Live Voice stopped"
-        transcriptText = message
+        statusText = title
+        transcriptText = detail
     }
 
     private fun resumeWakeWord() {
@@ -611,8 +687,6 @@ class RealtimeVoiceActivity : ComponentActivity() {
 
     companion object {
         private const val TAG = "BrianGeminiLive"
-        private const val GEMINI_LIVE_WS_BASE =
-            "wss://generativelanguage.googleapis.com/ws/google.ai.generativelanguage.v1beta.GenerativeService.BidiGenerateContent"
         private const val INPUT_SAMPLE_RATE = 16_000
         private const val OUTPUT_SAMPLE_RATE = 24_000
     }
@@ -649,6 +723,7 @@ private fun NativeVoiceScreen(
             Text(
                 text = status,
                 style = MaterialTheme.typography.titleMedium,
+                textAlign = TextAlign.Center,
                 color = Color(0xFFDFC477),
             )
             Spacer(modifier = Modifier.height(32.dp))
