@@ -91,13 +91,13 @@ import java.util.Locale
 import kotlin.math.abs
 import kotlin.math.hypot
 
-private val RemoteBodyTop = Color(0xFF202724)
-private val RemoteBodyBottom = Color(0xFF0E1311)
-private val RemoteButtonBg = Color(0xFF2B3430)
-private val RemoteButtonElevated = Color(0xFF39443F)
-private val RemoteTextPrimary = Color(0xFFF3F6F4)
-private val RemoteTextMuted = Color(0xFFA7B5AD)
-private val RemoteAccent = Color(0xFFD8B76B)
+private val RemoteBodyTop = Color(0xFF15171B)
+private val RemoteBodyBottom = Color(0xFF0B0C0E)
+private val RemoteButtonBg = Color(0xFF1C1F25)
+private val RemoteButtonElevated = Color(0xFF262A33)
+private val RemoteTextPrimary = Color(0xFFF5F6F8)
+private val RemoteTextMuted = Color(0xFFA0A7B4)
+private val RemoteAccent = Color(0xFFE5C07B)
 private val RemotePowerRed = Color(0xFFE24C4B)
 private val StatusGreen = Color(0xFF4CAF50)
 private val StatusAmber = Color(0xFFFFB74D)

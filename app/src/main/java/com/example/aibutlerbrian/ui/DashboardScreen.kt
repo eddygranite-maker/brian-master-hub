@@ -2,8 +2,12 @@ package com.example.aibutlerbrian.ui
 
 import android.content.Intent
 import androidx.activity.compose.BackHandler
+import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.Spring
+import androidx.compose.animation.core.spring
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -22,9 +26,8 @@ import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.NavigationBar
-import androidx.compose.material3.NavigationBarItem
-import androidx.compose.material3.NavigationBarItemDefaults
+import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -35,7 +38,10 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -44,17 +50,22 @@ import com.example.aibutlerbrian.briefing.MorningBriefingScheduler
 import com.example.aibutlerbrian.lighting.LightingAutomationManager
 import com.example.aibutlerbrian.lighting.LightingSceneStore
 import com.example.aibutlerbrian.lighting.SmartTriggerManager
+import com.example.aibutlerbrian.macros.MacroPrefs
+import com.example.aibutlerbrian.ui.theme.ChampagneGold
+import com.example.aibutlerbrian.ui.theme.ObsidianBg
+import com.example.aibutlerbrian.ui.theme.ObsidianHairline
+import com.example.aibutlerbrian.ui.theme.ObsidianSurface
+import com.example.aibutlerbrian.ui.theme.ObsidianSurfaceElevated
 import com.example.aibutlerbrian.voice.RealtimeVoiceActivity
 
-private enum class MainTab(
+internal enum class MainTab(
     val label: String,
-    val icon: String,
+    val iconType: FlagshipIconType,
 ) {
-    REMOTE("Remote", "📺"),
-    LIGHTING("Lighting", "💡"),
-    STREAMING("Streaming", "▶"),
-    OTHERS("Others", "⊞"),
-    BRIAN_SETTINGS("Brian", "✦"),
+    HOME("Home", FlagshipIconType.HOME),
+    CINEMA("Cinema", FlagshipIconType.CINEMA),
+    LIGHTS("Lights", FlagshipIconType.LIGHTS),
+    SYSTEM("System", FlagshipIconType.SYSTEM),
 }
 
 private data class OthersTile(
@@ -77,13 +88,12 @@ private val othersHubTiles = listOf(
 @Composable
 fun DashboardScreen(modifier: Modifier = Modifier) {
     val context = LocalContext.current
+    val haptics = LocalHapticFeedback.current
 
-    var activeTabName by rememberSaveable { mutableStateOf(MainTab.REMOTE.name) }
-    val activeTab = MainTab.entries.firstOrNull { it.name == activeTabName } ?: MainTab.REMOTE
+    var activeTabName by rememberSaveable { mutableStateOf(MainTab.HOME.name) }
+    val activeTab = MainTab.entries.firstOrNull { it.name == activeTabName } ?: MainTab.HOME
 
-    // Dedicated full-page sub-routes:
-    // - "lighting/setup" -> Page 3 (Lighting Setup)
-    // - "others/..."     -> Secondary hubs opened from Page 5 (Others)
+    // Full-page sub-routes accessible from Cinema & System tabs
     var subRoute by rememberSaveable { mutableStateOf<String?>(null) }
 
     var voiceMessage by rememberSaveable {
@@ -91,6 +101,8 @@ fun DashboardScreen(modifier: Modifier = Modifier) {
     }
 
     LaunchedEffect(Unit) {
+        BoardroomDemoStore.ensureLoaded(context)
+        MacroPrefs.loadActivePresetState(context)
         MorningBriefingScheduler.ensureScheduled(context)
         LightingSceneStore.ensureLoaded(context)
         LightingAutomationManager.syncAllSchedules(context)
@@ -98,6 +110,9 @@ fun DashboardScreen(modifier: Modifier = Modifier) {
     }
 
     fun selectTab(tab: MainTab) {
+        if (tab.name != activeTabName) {
+            haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+        }
         activeTabName = tab.name
         subRoute = null
     }
@@ -106,24 +121,30 @@ fun DashboardScreen(modifier: Modifier = Modifier) {
         val current = subRoute
         if (current != null) {
             when {
-                current == "lighting/setup" -> {
-                    activeTabName = MainTab.LIGHTING.name
+                current == "cinema/remote" || current == "cinema/streaming" -> {
+                    activeTabName = MainTab.CINEMA.name
+                    subRoute = null
+                }
+                current == "system/lighting-setup" || current == "system/voice-briefing" || current == "others" -> {
+                    activeTabName = MainTab.SYSTEM.name
                     subRoute = null
                 }
                 current.count { it == '/' } >= 2 -> {
-                    // e.g. "others/shopping/food" -> "others/shopping"
                     subRoute = current.substringBeforeLast('/')
+                }
+                current.startsWith("others/") -> {
+                    subRoute = "others"
                 }
                 else -> {
                     subRoute = null
                 }
             }
-        } else if (activeTab != MainTab.REMOTE) {
-            activeTabName = MainTab.REMOTE.name
+        } else if (activeTab != MainTab.HOME) {
+            activeTabName = MainTab.HOME.name
         }
     }
 
-    BackHandler(enabled = subRoute != null || activeTab != MainTab.REMOTE) {
+    BackHandler(enabled = subRoute != null || activeTab != MainTab.HOME) {
         navigateUp()
     }
 
@@ -131,26 +152,83 @@ fun DashboardScreen(modifier: Modifier = Modifier) {
         context.startActivity(Intent(context, RealtimeVoiceActivity::class.java))
     }
 
-    Column(modifier = modifier.fillMaxSize()) {
+    Column(
+        modifier = modifier
+            .fillMaxSize()
+            .background(MaterialTheme.colorScheme.background),
+    ) {
         Box(
             modifier = Modifier
                 .weight(1f)
                 .fillMaxWidth(),
         ) {
-            when (val route = subRoute) {
-                // Page 3: Dedicated Lighting Setup
-                "lighting/setup" -> LightingSetupScreen(
+            when (subRoute) {
+                "cinema/remote" -> TvRemoteScreen(
                     onBack = {
-                        activeTabName = MainTab.LIGHTING.name
+                        activeTabName = MainTab.CINEMA.name
                         subRoute = null
                     },
-                    onOpenStreaming = { selectTab(MainTab.STREAMING) },
                 )
 
-                // Secondary Hubs opened from Page 5 (Others)
+                "cinema/streaming" -> StreamingScreen(
+                    onOpenTvRemote = { subRoute = "cinema/remote" },
+                    onBack = {
+                        activeTabName = MainTab.CINEMA.name
+                        subRoute = null
+                    },
+                )
+
+                "system/lighting-setup" -> LightingSetupScreen(
+                    onBack = {
+                        activeTabName = MainTab.SYSTEM.name
+                        subRoute = null
+                    },
+                    onOpenStreaming = {
+                        activeTabName = MainTab.CINEMA.name
+                        subRoute = null
+                    },
+                )
+
+                "system/voice-briefing" -> Column(modifier = Modifier.fillMaxSize()) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 16.dp, vertical = 10.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        OutlinedButton(
+                            onClick = {
+                                activeTabName = MainTab.SYSTEM.name
+                                subRoute = null
+                            },
+                            shape = RoundedCornerShape(12.dp),
+                            border = BorderStroke(1.dp, ObsidianHairline),
+                            contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
+                        ) {
+                            Text("← System", fontSize = 12.sp, softWrap = false, maxLines = 1)
+                        }
+                    }
+                    BrianAndSettingsScreen(
+                        voiceMessage = voiceMessage,
+                        onLiveVoice = ::launchLiveVoice,
+                        onOpenLightingSetup = { subRoute = "system/lighting-setup" },
+                        onOpenRemote = { subRoute = "cinema/remote" },
+                        onVoiceStatusUpdate = { updated -> voiceMessage = updated },
+                        modifier = Modifier.weight(1f),
+                    )
+                }
+
+                "others" -> OthersHubScreen(
+                    onBack = {
+                        activeTabName = MainTab.SYSTEM.name
+                        subRoute = null
+                    },
+                    onOpenRoute = { target -> subRoute = target },
+                )
+
                 "others/music" -> MusicControlScreen(
-                    onOpenTvRemote = { selectTab(MainTab.REMOTE) },
-                    onBack = { subRoute = null },
+                    onOpenTvRemote = { subRoute = "cinema/remote" },
+                    onBack = { subRoute = "others" },
                 )
 
                 "others/watchlist" -> SavedChecklistScreen(
@@ -158,13 +236,13 @@ fun DashboardScreen(modifier: Modifier = Modifier) {
                     subtitle = "Shows & films to watch",
                     storageKey = "watchlist",
                     itemPlaceholder = "Add show or film",
-                    onBack = { subRoute = null },
+                    onBack = { subRoute = "others" },
                 )
 
                 "others/shopping" -> ShoppingScreen(
                     onOpenFoodShop = { subRoute = "others/shopping/food" },
                     onOpenGeneralShop = { subRoute = "others/shopping/general" },
-                    onBack = { subRoute = null },
+                    onBack = { subRoute = "others" },
                 )
 
                 "others/shopping/food" -> SavedChecklistScreen(
@@ -187,7 +265,7 @@ fun DashboardScreen(modifier: Modifier = Modifier) {
                     onOpenTodoToday = { subRoute = "others/schedule/today" },
                     onOpenTodoWeek = { subRoute = "others/schedule/week" },
                     onOpenAppointments = { subRoute = "others/schedule/appointments" },
-                    onBack = { subRoute = null },
+                    onBack = { subRoute = "others" },
                 )
 
                 "others/schedule/today" -> SavedChecklistScreen(
@@ -211,7 +289,7 @@ fun DashboardScreen(modifier: Modifier = Modifier) {
                 )
 
                 "others/comms" -> CommsScreen(
-                    onBack = { subRoute = null },
+                    onBack = { subRoute = "others" },
                 )
 
                 "others/apps" -> AppsHubScreen(
@@ -219,7 +297,7 @@ fun DashboardScreen(modifier: Modifier = Modifier) {
                     onOpenMeds = { subRoute = "others/apps/meds" },
                     onOpenSleep = { subRoute = "others/apps/sleep" },
                     onOpenMenu = { subRoute = "others/apps/menu" },
-                    onBack = { subRoute = null },
+                    onBack = { subRoute = "others" },
                 )
 
                 "others/apps/plants" -> SavedNotesChecklistScreen(
@@ -267,7 +345,7 @@ fun DashboardScreen(modifier: Modifier = Modifier) {
                     onOpenAgents = { subRoute = "others/work/agents" },
                     onOpenAppsIWant = { subRoute = "others/work/apps_wanted" },
                     onOpenNewIdeas = { subRoute = "others/work/new_ideas" },
-                    onBack = { subRoute = null },
+                    onBack = { subRoute = "others" },
                 )
 
                 "others/work/websites" -> SavedLinksScreen(
@@ -312,39 +390,28 @@ fun DashboardScreen(modifier: Modifier = Modifier) {
                     onBack = { subRoute = "others/work" },
                 )
 
-                // Primary 5 Bottom-Nav Tabs
+                // Clean 4-Tab Primary Views: Home | Cinema | Lights | System
                 null -> when (activeTab) {
-                    // Page 1: Remote (kept as-is)
-                    MainTab.REMOTE -> TvRemoteScreen(
-                        onBack = { selectTab(MainTab.LIGHTING) },
+                    MainTab.HOME -> HomeTabScreen(
+                        onLaunchVoice = ::launchLiveVoice,
+                        onOpenCinema = { selectTab(MainTab.CINEMA) },
+                        onOpenLights = { selectTab(MainTab.LIGHTS) },
                     )
 
-                    // Page 2: Lighting (Clean Daily View -> Setup opens Page 3)
-                    MainTab.LIGHTING -> LightingScreen(
-                        onOpenSetup = { subRoute = "lighting/setup" },
+                    MainTab.CINEMA -> CinemaTabScreen(
+                        onOpenFullRemote = { subRoute = "cinema/remote" },
+                        onOpenAllStreaming = { subRoute = "cinema/streaming" },
+                        onLaunchVoice = ::launchLiveVoice,
                     )
 
-                    // Page 4: Streaming (kept as-is)
-                    MainTab.STREAMING -> StreamingScreen(
-                        onOpenTvRemote = { selectTab(MainTab.REMOTE) },
-                        onBack = { selectTab(MainTab.REMOTE) },
+                    MainTab.LIGHTS -> LightsTabScreen(
+                        onOpenSystem = { selectTab(MainTab.SYSTEM) },
                     )
 
-                    // Page 5: Others (Secondary Hubs 2-column grid)
-                    MainTab.OTHERS -> OthersHubScreen(
-                        onOpenRoute = { target -> subRoute = target },
-                    )
-
-                    // Page 6: Live Brian & Settings
-                    MainTab.BRIAN_SETTINGS -> BrianAndSettingsScreen(
-                        voiceMessage = voiceMessage,
-                        onLiveVoice = ::launchLiveVoice,
-                        onOpenLightingSetup = {
-                            activeTabName = MainTab.LIGHTING.name
-                            subRoute = "lighting/setup"
-                        },
-                        onOpenRemote = { selectTab(MainTab.REMOTE) },
-                        onVoiceStatusUpdate = { updated -> voiceMessage = updated },
+                    MainTab.SYSTEM -> SystemTabScreen(
+                        onOpenFullLightingSetup = { subRoute = "system/lighting-setup" },
+                        onOpenVoiceAndBriefing = { subRoute = "system/voice-briefing" },
+                        onOpenPersonalHubs = { subRoute = "others" },
                     )
                 }
 
@@ -354,52 +421,68 @@ fun DashboardScreen(modifier: Modifier = Modifier) {
             }
         }
 
-        // 5-Tab Bottom Navigation Bar (shown on primary tabs; hidden inside full-page sub-views)
+        // Sleek Obsidian 4-Tab Bottom Navigation Bar (full non-truncated labels + bespoke vector icons)
         if (subRoute == null) {
-            HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
-            NavigationBar(
-                containerColor = MaterialTheme.colorScheme.surface,
+            HorizontalDivider(thickness = 1.dp, color = ObsidianHairline)
+            Surface(
+                modifier = Modifier.fillMaxWidth(),
+                color = ObsidianSurface,
                 tonalElevation = 0.dp,
             ) {
-                MainTab.entries.forEach { tab ->
-                    val selected = tab == activeTab
-                    NavigationBarItem(
-                        selected = selected,
-                        onClick = { selectTab(tab) },
-                        icon = {
-                            Text(
-                                text = tab.icon,
-                                fontSize = 19.sp,
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 10.dp, vertical = 8.dp),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    MainTab.entries.forEach { tab ->
+                        val selected = tab == activeTab
+                        val pillBg by animateColorAsState(
+                            targetValue = if (selected) ChampagneGold.copy(alpha = 0.14f) else Color.Transparent,
+                            animationSpec = spring(dampingRatio = Spring.DampingRatioMediumBouncy),
+                            label = "navPillBg_${tab.name}",
+                        )
+                        val contentTint by animateColorAsState(
+                            targetValue = if (selected) ChampagneGold else MaterialTheme.colorScheme.onSurfaceVariant,
+                            animationSpec = spring(dampingRatio = Spring.DampingRatioMediumBouncy),
+                            label = "navTint_${tab.name}",
+                        )
+
+                        Column(
+                            modifier = Modifier
+                                .weight(1f)
+                                .clip(RoundedCornerShape(14.dp))
+                                .background(pillBg)
+                                .clickable { selectTab(tab) }
+                                .padding(vertical = 7.dp, horizontal = 4.dp),
+                            horizontalAlignment = Alignment.CenterHorizontally,
+                            verticalArrangement = Arrangement.spacedBy(4.dp),
+                        ) {
+                            FlagshipVectorIcon(
+                                type = tab.iconType,
+                                tint = contentTint,
+                                size = 21.dp,
                             )
-                        },
-                        label = {
                             Text(
                                 text = tab.label,
                                 fontSize = 11.sp,
                                 fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
+                                color = contentTint,
+                                softWrap = false,
                                 maxLines = 1,
-                                overflow = TextOverflow.Ellipsis,
                             )
-                        },
-                        colors = NavigationBarItemDefaults.colors(
-                            selectedIconColor = MaterialTheme.colorScheme.onPrimaryContainer,
-                            selectedTextColor = MaterialTheme.colorScheme.primary,
-                            indicatorColor = MaterialTheme.colorScheme.primaryContainer,
-                            unselectedIconColor = MaterialTheme.colorScheme.onSurfaceVariant,
-                            unselectedTextColor = MaterialTheme.colorScheme.onSurfaceVariant,
-                        ),
-                    )
+                        }
+                    }
                 }
             }
         }
     }
 }
 
-/**
- * Page 5: Others (Secondary Hubs in a clean 2-column tile grid).
- */
 @Composable
 private fun OthersHubScreen(
+    onBack: () -> Unit,
     onOpenRoute: (String) -> Unit,
     modifier: Modifier = Modifier,
 ) {
@@ -410,23 +493,37 @@ private fun OthersHubScreen(
             .fillMaxSize()
             .padding(horizontal = 16.dp),
     ) {
-        Column(
+        Row(
             modifier = Modifier
                 .fillMaxWidth()
                 .padding(top = 12.dp, bottom = 12.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(10.dp),
         ) {
-            Text(
-                text = "Others",
-                style = MaterialTheme.typography.headlineSmall,
-                fontWeight = FontWeight.Bold,
-            )
-            Text(
-                text = "Music, Watchlist, Shopping, Schedule, Comms, Apps & Work",
-                style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-            )
+            OutlinedButton(
+                onClick = onBack,
+                shape = RoundedCornerShape(12.dp),
+                border = BorderStroke(1.dp, ObsidianHairline),
+                contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
+            ) {
+                Text("← System", fontSize = 12.sp, softWrap = false, maxLines = 1)
+            }
+            Column(modifier = Modifier.weight(1f)) {
+                Text(
+                    text = "Personal Hubs",
+                    style = MaterialTheme.typography.titleLarge,
+                    fontWeight = FontWeight.Bold,
+                    softWrap = false,
+                    maxLines = 1,
+                )
+                Text(
+                    text = "Music, Watchlist, Shopping, Schedule & more",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            }
         }
 
         LazyColumn(
@@ -467,9 +564,8 @@ private fun OthersHubTileCard(
         onClick = onClick,
         modifier = modifier,
         shape = RoundedCornerShape(18.dp),
-        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
-        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
-        elevation = CardDefaults.cardElevation(defaultElevation = 2.dp),
+        colors = CardDefaults.cardColors(containerColor = ObsidianSurface),
+        border = BorderStroke(1.dp, ObsidianHairline),
     ) {
         Column(
             modifier = Modifier
@@ -481,13 +577,13 @@ private fun OthersHubTileCard(
                 modifier = Modifier
                     .size(42.dp)
                     .clip(CircleShape)
-                    .background(MaterialTheme.colorScheme.primaryContainer),
+                    .background(ObsidianSurfaceElevated),
                 contentAlignment = Alignment.Center,
             ) {
                 Text(
                     text = tile.badge,
                     fontSize = 20.sp,
-                    color = MaterialTheme.colorScheme.onPrimaryContainer,
+                    color = ChampagneGold,
                 )
             }
 

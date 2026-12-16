@@ -32,6 +32,9 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.supervisorScope
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
@@ -245,12 +248,16 @@ object MacroPrefs {
     private const val KEY_ACTIVE_BIG_LAMP_FLASH = "cinema_active_big_lamp_flash"
     private const val KEY_ACTIVE_LITTLE_LAMP_FLASH_AUTO = "cinema_active_little_lamp_flash_auto"
 
+    private val _activePreset = MutableStateFlow<CinemaPreset?>(null)
+    val activePreset: StateFlow<CinemaPreset?> = _activePreset.asStateFlow()
+
     private fun prefs(context: Context) =
         context.applicationContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
 
     fun loadActivePresetState(context: Context): ActiveCinemaPresetState {
         val sp = prefs(context)
         val preset = CinemaPreset.fromId(sp.getString(KEY_ACTIVE_PRESET_ID, null))
+        _activePreset.value = preset
         return ActiveCinemaPresetState(
             preset = preset,
             flashTarget = sp.getString(KEY_ACTIVE_FLASH_TARGET, preset?.flashTarget ?: "big_lamp")
@@ -265,6 +272,7 @@ object MacroPrefs {
     }
 
     fun saveActivePreset(context: Context, preset: CinemaPreset?): ActiveCinemaPresetState {
+        _activePreset.value = preset
         prefs(context).edit {
             if (preset == null) {
                 remove(KEY_ACTIVE_PRESET_ID)

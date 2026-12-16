@@ -1,7 +1,6 @@
 package com.example.aibutlerbrian.ui.theme
 
 import android.content.Context
-import androidx.core.content.edit
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.darkColorScheme
 import androidx.compose.runtime.Composable
@@ -10,18 +9,20 @@ import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
+import androidx.core.content.edit
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 
 enum class BrianThemePreset(val key: String, val label: String) {
-    FOREST_DARK("forest_dark", "Forest Dark"),
+    OBSIDIAN_AURA("obsidian_aura", "Obsidian"),
+    FOREST_DARK("forest_dark", "Forest"),
     MIDNIGHT_SLATE("midnight_slate", "Midnight"),
-    WARM_CHARCOAL("warm_charcoal", "Warm Gold");
+    WARM_CHARCOAL("warm_charcoal", "Gold");
 
     companion object {
         fun fromKey(key: String?): BrianThemePreset =
-            entries.firstOrNull { it.key == key } ?: FOREST_DARK
+            entries.firstOrNull { it.key == key } ?: OBSIDIAN_AURA
     }
 }
 
@@ -29,7 +30,7 @@ object BrianThemeStore {
     private const val PREFS_NAME = "ai_brian_theme_prefs"
     private const val KEY_THEME = "theme_preset"
 
-    private val _preset = MutableStateFlow(BrianThemePreset.FOREST_DARK)
+    private val _preset = MutableStateFlow(BrianThemePreset.OBSIDIAN_AURA)
     val preset: StateFlow<BrianThemePreset> = _preset.asStateFlow()
 
     @Volatile
@@ -55,6 +56,27 @@ object BrianThemeStore {
     }
 }
 
+private val ObsidianAuraColorScheme = darkColorScheme(
+    primary = ChampagneGold,
+    onPrimary = ObsidianBg,
+    primaryContainer = ChampagneGoldContainer,
+    onPrimaryContainer = ChampagneGoldSoft,
+    secondary = Color(0xFF9EB4D8),
+    onSecondary = ObsidianBg,
+    secondaryContainer = Color(0xFF1C2330),
+    onSecondaryContainer = ObsidianTextPrimary,
+    tertiary = AuraWildlifeGreen,
+    onTertiary = ObsidianBg,
+    background = ObsidianBg,
+    onBackground = ObsidianTextPrimary,
+    surface = ObsidianSurface,
+    onSurface = ObsidianTextPrimary,
+    surfaceVariant = ObsidianSurfaceElevated,
+    onSurfaceVariant = ObsidianTextSecondary,
+    outline = ObsidianOutline,
+    outlineVariant = ObsidianHairline,
+)
+
 private val ForestDarkColorScheme = darkColorScheme(
     primary = SageGreen,
     onPrimary = Charcoal,
@@ -66,6 +88,7 @@ private val ForestDarkColorScheme = darkColorScheme(
     onBackground = SoftWhite,
     surface = DarkSurface,
     onSurface = SoftWhite,
+    surfaceVariant = Color(0xFF1E2D27),
     onSurfaceVariant = MutedGreen,
     outline = ForestGreen,
     outlineVariant = DarkOutline,
@@ -82,25 +105,27 @@ private val MidnightSlateColorScheme = darkColorScheme(
     onBackground = Color(0xFFF1F5F9),
     surface = Color(0xFF131D2E),
     onSurface = Color(0xFFF1F5F9),
+    surfaceVariant = Color(0xFF1B2840),
     onSurfaceVariant = Color(0xFF9FB0C8),
     outline = Color(0xFF47628A),
     outlineVariant = Color(0xFF28374E),
 )
 
 private val WarmCharcoalColorScheme = darkColorScheme(
-    primary = WarmGold,
+    primary = ChampagneGold,
     onPrimary = Color(0xFF17130C),
     primaryContainer = Color(0xFF312817),
     onPrimaryContainer = Color(0xFFF7F4EE),
     secondary = SageGreen,
     onSecondary = Color(0xFF17130C),
-    background = Color(0xFF12100D),
+    background = Color(0xFF100F0D),
     onBackground = Color(0xFFF7F4EE),
-    surface = Color(0xFF1D1A15),
+    surface = Color(0xFF191714),
     onSurface = Color(0xFFF7F4EE),
+    surfaceVariant = Color(0xFF23201B),
     onSurfaceVariant = Color(0xFFC8BFB0),
     outline = Color(0xFF7D6B48),
-    outlineVariant = Color(0xFF423A2D),
+    outlineVariant = Color(0xFF352F25),
 )
 
 @Composable
@@ -113,6 +138,7 @@ fun AIButlerBrianTheme(
     }
     val preset by BrianThemeStore.preset.collectAsState()
     val scheme = when (preset) {
+        BrianThemePreset.OBSIDIAN_AURA -> ObsidianAuraColorScheme
         BrianThemePreset.FOREST_DARK -> ForestDarkColorScheme
         BrianThemePreset.MIDNIGHT_SLATE -> MidnightSlateColorScheme
         BrianThemePreset.WARM_CHARCOAL -> WarmCharcoalColorScheme

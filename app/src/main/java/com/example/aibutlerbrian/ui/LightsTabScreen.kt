@@ -1,0 +1,1013 @@
+package com.example.aibutlerbrian.ui
+
+import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.Spring
+import androidx.compose.animation.core.animateDpAsState
+import androidx.compose.animation.core.spring
+import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.Slider
+import androidx.compose.material3.SliderDefaults
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Switch
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalHapticFeedback
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import com.example.aibutlerbrian.lepro.LeproDevice
+import com.example.aibutlerbrian.lepro.LeproPrefs
+import com.example.aibutlerbrian.lighting.LightingSceneStore
+import com.example.aibutlerbrian.lighting.SavedLightingScene
+import com.example.aibutlerbrian.lighting.SpotlightPreset
+import com.example.aibutlerbrian.lighting.SpotlightShadowState
+import com.example.aibutlerbrian.macros.CinemaPreset
+import com.example.aibutlerbrian.macros.MacroPrefs
+import com.example.aibutlerbrian.tuya.LightingRoom
+import com.example.aibutlerbrian.tuya.TuyaDevice
+import com.example.aibutlerbrian.tuya.TuyaPrefs
+import com.example.aibutlerbrian.ui.theme.ChampagneGold
+import com.example.aibutlerbrian.ui.theme.ObsidianBg
+import com.example.aibutlerbrian.ui.theme.ObsidianHairline
+import com.example.aibutlerbrian.ui.theme.ObsidianSurface
+import com.example.aibutlerbrian.ui.theme.ObsidianSurfaceElevated
+import kotlin.math.roundToInt
+import kotlinx.coroutines.Deferred
+import kotlinx.coroutines.async
+import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.launch
+
+/**
+ * Tab 3: Lights — Flagship Room & Bulb Control Deck.
+ * - Room filter chips (All, Living Room, Bedroom) with spring animations
+ * - Single compact IR Spotlights control strip with Shadow State tracking
+ * - Tactile bulb cards with inline brightness sliders (Tuya + Lepro+ or Demo bulbs)
+ * - Custom Saved Scenes grid (automatically hiding Horror/Docs/Wildlife/jungle/underwater duplicates)
+ */
+@Composable
+internal fun LightsTabScreen(
+    onOpenSystem: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val context = LocalContext.current
+    val scope = rememberCoroutineScope()
+    val haptics = LocalHapticFeedback.current
+
+    val demoState by BoardroomDemoStore.state.collectAsState()
+    val livePreset by MacroPrefs.activePreset.collectAsState()
+    val savedScenes by LightingSceneStore.scenes.collectAsState()
+    val liveSpotShadow by LightingSceneStore.spotlightShadowState.collectAsState()
+
+    val activePreset = if (demoState.enabled) demoState.activePreset else livePreset
+    val spotShadow = if (demoState.enabled) demoState.spotlightShadow else liveSpotShadow
+    val auraColor = rememberAnimatedAuraColor(activePreset)
+
+    val customSavedScenes = remember(savedScenes, demoState.enabled) {
+        val filtered = savedScenes.filterNot { CinemaPreset.isDuplicateSavedSceneName(it.name) }
+        if (demoState.enabled && filtered.isEmpty()) defaultDemoSavedScenes() else filtered
+    }
+
+    var roomFilterKey by rememberSaveable { mutableStateOf("all") }
+    var tuyaCredentials by remember { mutableStateOf(TuyaPrefs.loadCredentials(context)) }
+    var leproCredentials by remember { mutableStateOf(LeproPrefs.loadCredentials(context)) }
+    var tuyaRoomAssignments by remember { mutableStateOf(TuyaPrefs.loadRoomAssignments(context)) }
+    var leproRoomAssignments by remember { mutableStateOf(LeproPrefs.loadRoomAssignments(context)) }
+
+    var tuyaBulbs by remember { mutableStateOf<List<TuyaDevice>>(emptyList()) }
+    var leproBulbs by remember { mutableStateOf<List<LeproDevice>>(emptyList()) }
+    var isRefreshing by remember { mutableStateOf(false) }
+    var busyBulbIds by remember { mutableStateOf<Set<String>>(emptySet()) }
+    var busySpotKey by remember { mutableStateOf<String?>(null) }
+    var activatingSceneId by remember { mutableStateOf<String?>(null) }
+    var statusBanner by remember { mutableStateOf<String?>(null) }
+    var inlineError by remember { mutableStateOf<String?>(null) }
+
+    val anyConfigured = tuyaCredentials.isConfigured || leproCredentials.isConfigured
+    val smartTuyaBulbs = remember(tuyaBulbs) {
+        tuyaBulbs.filter { !it.usesInfraredApi && !it.isIrLightDevice }
+    }
+
+    val roomFilter = LightingRoom.fromKey(roomFilterKey)
+
+    val filteredDemoBulbs = remember(demoState.bulbs, roomFilter) {
+        if (roomFilter == null) demoState.bulbs else demoState.bulbs.filter { it.room == roomFilter }
+    }
+
+    val filteredTuyaBulbs = remember(smartTuyaBulbs, tuyaRoomAssignments, roomFilter) {
+        if (roomFilter == null) {
+            smartTuyaBulbs
+        } else {
+            smartTuyaBulbs.filter { dev ->
+                TuyaPrefs.resolveRoom(
+                    assignments = tuyaRoomAssignments,
+                    itemKey = TuyaPrefs.bulbAssignmentKey(dev.id),
+                    itemName = dev.name,
+                ) == roomFilter
+            }
+        }
+    }
+
+    val filteredLeproBulbs = remember(leproBulbs, leproRoomAssignments, roomFilter) {
+        if (roomFilter == null) {
+            leproBulbs
+        } else {
+            leproBulbs.filter { dev ->
+                LeproPrefs.resolveRoom(
+                    assignments = leproRoomAssignments,
+                    itemKey = LeproPrefs.bulbAssignmentKey(dev.id),
+                    itemName = dev.name,
+                ) == roomFilter
+            }
+        }
+    }
+
+    fun refreshLights() {
+        tuyaCredentials = TuyaPrefs.loadCredentials(context)
+        leproCredentials = LeproPrefs.loadCredentials(context)
+        tuyaRoomAssignments = TuyaPrefs.loadRoomAssignments(context)
+        leproRoomAssignments = LeproPrefs.loadRoomAssignments(context)
+
+        if (demoState.enabled) {
+            statusBanner = "Demo lights synced (${demoState.onBulbCount}/${demoState.bulbs.size} active)."
+            return
+        }
+        if (!tuyaCredentials.isConfigured && !leproCredentials.isConfigured) {
+            tuyaBulbs = emptyList()
+            leproBulbs = emptyList()
+            return
+        }
+        scope.launch {
+            isRefreshing = true
+            inlineError = null
+            try {
+                val (tuyaRes, leproRes) = coroutineScope {
+                    val tDef: Deferred<Result<List<TuyaDevice>>>? = if (tuyaCredentials.isConfigured) {
+                        async {
+                            runCatching {
+                                sharedTuyaClient.getUserDevices(
+                                    credentials = tuyaCredentials,
+                                    refreshStatuses = true,
+                                    fetchFunctions = true,
+                                )
+                            }
+                        }
+                    } else null
+                    val lDef: Deferred<Result<List<LeproDevice>>>? = if (leproCredentials.isConfigured) {
+                        async {
+                            runCatching {
+                                sharedLeproClient.getDevices(
+                                    context = context,
+                                    credentials = leproCredentials,
+                                    queryLiveStates = true,
+                                )
+                            }
+                        }
+                    } else null
+                    tDef?.await() to lDef?.await()
+                }
+                val errs = mutableListOf<String>()
+                tuyaRes?.onSuccess { list -> tuyaBulbs = list.filter { it.isControllableLight } }
+                    ?.onFailure { errs.add(formatTuyaError("Tuya", it)) }
+                leproRes?.onSuccess { list -> leproBulbs = list }
+                    ?.onFailure { errs.add(formatLeproError("Lepro+", it)) }
+                if (errs.isNotEmpty()) {
+                    inlineError = errs.joinToString("\n\n")
+                }
+            } finally {
+                isRefreshing = false
+            }
+        }
+    }
+
+    LaunchedEffect(demoState.enabled) {
+        LightingSceneStore.ensureLoaded(context)
+        if (!demoState.enabled) {
+            refreshLights()
+        }
+    }
+
+    fun triggerSpotlight(preset: SpotlightPreset) {
+        if (busySpotKey != null) return
+        haptics.performHapticFeedback(HapticFeedbackType.LongPress)
+        inlineError = null
+        if (demoState.enabled) {
+            statusBanner = BoardroomDemoStore.setSpotlightPreset(preset)
+            return
+        }
+        scope.launch {
+            busySpotKey = preset.key
+            try {
+                val res = LightingSceneStore.triggerSpotlightPreset(context, preset)
+                res.onSuccess { statusBanner = it }
+                    .onFailure { inlineError = it.message ?: "Spotlight command failed." }
+            } finally {
+                busySpotKey = null
+            }
+        }
+    }
+
+    fun toggleTuya(device: TuyaDevice, turnOn: Boolean) {
+        haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+        scope.launch {
+            busyBulbIds = busyBulbIds + device.id
+            inlineError = null
+            try {
+                sharedTuyaClient.toggleDevicePower(tuyaCredentials, device, turnOn)
+                tuyaBulbs = tuyaBulbs.map { if (it.id == device.id) it.withUpdatedPowerState(turnOn) else it }
+            } catch (e: Exception) {
+                inlineError = formatTuyaError(device.name, e)
+            } finally {
+                busyBulbIds = busyBulbIds - device.id
+            }
+        }
+    }
+
+    fun commitTuyaBrightness(device: TuyaDevice, percent: Int) {
+        val code = device.brightnessCode ?: return
+        val raw = device.percentToRawBrightness(percent)
+        val turnOnSwitch = if (!device.isOn) device.switchCode else null
+        haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+        scope.launch {
+            busyBulbIds = busyBulbIds + device.id
+            inlineError = null
+            try {
+                sharedTuyaClient.setDeviceBrightness(
+                    credentials = tuyaCredentials,
+                    deviceId = device.id,
+                    brightnessCode = code,
+                    brightnessValue = raw,
+                    turnOnSwitchCode = turnOnSwitch,
+                )
+                tuyaBulbs = tuyaBulbs.map { item ->
+                    if (item.id == device.id) {
+                        var updated = item.withUpdatedStatus(code, raw)
+                        if (turnOnSwitch != null) updated = updated.withUpdatedStatus(turnOnSwitch, true)
+                        updated
+                    } else item
+                }
+                statusBanner = "${device.name} → $percent%"
+            } catch (e: Exception) {
+                inlineError = formatTuyaError(device.name, e)
+            } finally {
+                busyBulbIds = busyBulbIds - device.id
+            }
+        }
+    }
+
+    fun toggleLepro(device: LeproDevice, turnOn: Boolean) {
+        haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+        scope.launch {
+            busyBulbIds = busyBulbIds + device.id
+            inlineError = null
+            try {
+                sharedLeproClient.setDevicePower(context, leproCredentials, device.id, turnOn)
+                leproBulbs = leproBulbs.map { if (it.id == device.id) it.copy(isOn = turnOn, online = true) else it }
+            } catch (e: Exception) {
+                inlineError = formatLeproError(device.name, e)
+            } finally {
+                busyBulbIds = busyBulbIds - device.id
+            }
+        }
+    }
+
+    fun commitLeproBrightness(device: LeproDevice, percent: Int) {
+        val raw = LeproDevice.percentToRawBrightness(percent)
+        haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+        scope.launch {
+            busyBulbIds = busyBulbIds + device.id
+            inlineError = null
+            try {
+                sharedLeproClient.setDeviceBrightness(context, leproCredentials, device.id, percent, turnOn = true)
+                leproBulbs = leproBulbs.map {
+                    if (it.id == device.id) it.copy(isOn = true, isColourMode = false, brightnessRaw = raw, online = true) else it
+                }
+                statusBanner = "${device.name} → $percent%"
+            } catch (e: Exception) {
+                inlineError = formatLeproError(device.name, e)
+            } finally {
+                busyBulbIds = busyBulbIds - device.id
+            }
+        }
+    }
+
+    fun activateCustomScene(scene: SavedLightingScene) {
+        if (activatingSceneId != null) return
+        haptics.performHapticFeedback(HapticFeedbackType.LongPress)
+        inlineError = null
+        if (demoState.enabled) {
+            statusBanner = BoardroomDemoStore.activateSavedScene(scene)
+            return
+        }
+        scope.launch {
+            activatingSceneId = scene.id
+            try {
+                val outcome = LightingSceneStore.activateScene(context, scene)
+                if (outcome.success) {
+                    statusBanner = outcome.summary
+                    refreshLights()
+                } else {
+                    inlineError = outcome.summary
+                }
+            } finally {
+                activatingSceneId = null
+            }
+        }
+    }
+
+    val visibleBulbCount = if (demoState.enabled) {
+        filteredDemoBulbs.size
+    } else {
+        filteredTuyaBulbs.size + filteredLeproBulbs.size
+    }
+
+    val headerSubtitle = when {
+        demoState.enabled -> "${demoState.onBulbCount}/${demoState.bulbs.size} bulbs active • ${customSavedScenes.size} custom scenes"
+        isRefreshing -> "Syncing Tuya & Lepro+ bulbs…"
+        !anyConfigured -> "Connect Tuya / Lepro+ or enable Demo Mode in System"
+        else -> "$visibleBulbCount ${if (visibleBulbCount == 1) "bulb" else "bulbs"} • ${customSavedScenes.size} custom ${if (customSavedScenes.size == 1) "scene" else "scenes"}"
+    }
+
+    Column(modifier = modifier.fillMaxSize()) {
+        AmbientAuraHeader(
+            title = "Lights",
+            subtitle = headerSubtitle,
+            activePreset = activePreset,
+            isDemoMode = demoState.enabled,
+            trailing = {
+                OutlinedButton(
+                    onClick = { refreshLights() },
+                    enabled = (anyConfigured || demoState.enabled) && !isRefreshing,
+                    shape = RoundedCornerShape(12.dp),
+                    border = BorderStroke(1.dp, ObsidianHairline),
+                    contentPadding = PaddingValues(horizontal = 12.dp, vertical = 7.dp),
+                ) {
+                    if (isRefreshing) {
+                        CircularProgressIndicator(
+                            modifier = Modifier.size(14.dp),
+                            strokeWidth = 2.dp,
+                            color = ChampagneGold,
+                        )
+                    } else {
+                        Text(
+                            text = "↻ Sync",
+                            fontSize = 12.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            color = ChampagneGold,
+                            softWrap = false,
+                            maxLines = 1,
+                        )
+                    }
+                }
+            },
+        )
+
+        LazyColumn(
+            modifier = Modifier
+                .weight(1f)
+                .fillMaxWidth(),
+            contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 4.dp, bottom = 28.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp),
+        ) {
+            if (!inlineError.isNullOrBlank()) {
+                item(key = "lights_error") {
+                    InlineErrorCard(
+                        title = "Lighting Notice",
+                        message = inlineError.orEmpty(),
+                        onDismiss = { inlineError = null },
+                        onRetry = if (anyConfigured && !demoState.enabled) ({ refreshLights() }) else null,
+                    )
+                }
+            }
+
+            if (!statusBanner.isNullOrBlank()) {
+                item(key = "lights_banner") {
+                    Surface(
+                        modifier = Modifier.fillMaxWidth(),
+                        shape = RoundedCornerShape(14.dp),
+                        color = ObsidianSurfaceElevated,
+                        border = BorderStroke(1.dp, auraColor.copy(alpha = 0.45f)),
+                    ) {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 12.dp, vertical = 8.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                        ) {
+                            Text(
+                                text = statusBanner.orEmpty(),
+                                modifier = Modifier.weight(1f),
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurface,
+                            )
+                            TextButton(
+                                onClick = { statusBanner = null },
+                                contentPadding = PaddingValues(horizontal = 6.dp, vertical = 2.dp),
+                            ) {
+                                Text("OK", fontSize = 12.sp, color = ChampagneGold)
+                            }
+                        }
+                    }
+                }
+            }
+
+            // 1. Room Filter Chips (All | Living Room | Bedroom)
+            item(key = "room_filter_chips") {
+                val tabs = listOf(
+                    "all" to "All",
+                    LightingRoom.LIVING_ROOM.key to "Living Room",
+                    LightingRoom.BEDROOM.key to "Bedroom",
+                )
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    tabs.forEach { (key, label) ->
+                        val selected = roomFilterKey == key
+                        val chipBg by animateColorAsState(
+                            targetValue = if (selected) ChampagneGold else ObsidianSurface,
+                            animationSpec = spring(dampingRatio = Spring.DampingRatioMediumBouncy),
+                            label = "roomChipBg_$key",
+                        )
+                        val chipBorder by animateColorAsState(
+                            targetValue = if (selected) ChampagneGold else ObsidianHairline,
+                            animationSpec = spring(dampingRatio = Spring.DampingRatioMediumBouncy),
+                            label = "roomChipBorder_$key",
+                        )
+                        Surface(
+                            modifier = Modifier
+                                .weight(1f)
+                                .clip(RoundedCornerShape(999.dp))
+                                .clickable {
+                                    haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                    roomFilterKey = key
+                                },
+                            shape = RoundedCornerShape(999.dp),
+                            color = chipBg,
+                            border = BorderStroke(1.dp, chipBorder),
+                        ) {
+                            Box(
+                                modifier = Modifier.padding(vertical = 10.dp, horizontal = 8.dp),
+                                contentAlignment = Alignment.Center,
+                            ) {
+                                Text(
+                                    text = label,
+                                    style = MaterialTheme.typography.labelLarge,
+                                    fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
+                                    color = if (selected) ObsidianBg else MaterialTheme.colorScheme.onSurfaceVariant,
+                                    softWrap = false,
+                                    maxLines = 1,
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+
+            // 2. Single Compact IR Spotlights Control Strip
+            item(key = "compact_ir_spotlights_strip") {
+                CompactSpotlightStripCard(
+                    shadowState = spotShadow,
+                    busyPresetKey = busySpotKey,
+                    onSelectPreset = ::triggerSpotlight,
+                )
+            }
+
+            // 3. Tactile Bulb Cards with Inline Brightness Sliders
+            item(key = "bulbs_section_header") {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                ) {
+                    Text(
+                        text = "Smart Bulbs",
+                        style = MaterialTheme.typography.titleMedium,
+                        fontWeight = FontWeight.Bold,
+                        color = MaterialTheme.colorScheme.onBackground,
+                    )
+                    Text(
+                        text = "$visibleBulbCount shown",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
+            }
+
+            if (demoState.enabled) {
+                items(filteredDemoBulbs, key = { it.id }) { bulb ->
+                    TactileBulbSliderCard(
+                        name = bulb.name,
+                        subtitle = "${bulb.room.label} • ${bulb.providerLabel} • ${bulb.colorLabel}",
+                        isOn = bulb.isOn,
+                        isOnline = true,
+                        isBusy = false,
+                        supportsBrightness = true,
+                        brightnessPercent = bulb.brightnessPercent,
+                        accentColor = Color(bulb.accentHex),
+                        onToggle = { checked ->
+                            haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                            BoardroomDemoStore.toggleBulb(bulb.id, checked)
+                        },
+                        onBrightnessCommit = { pct ->
+                            haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                            BoardroomDemoStore.setBulbBrightness(bulb.id, pct)
+                        },
+                    )
+                }
+            } else if (filteredTuyaBulbs.isEmpty() && filteredLeproBulbs.isEmpty()) {
+                item(key = "bulbs_empty_card") {
+                    Surface(
+                        onClick = onOpenSystem,
+                        modifier = Modifier.fillMaxWidth(),
+                        shape = RoundedCornerShape(18.dp),
+                        color = ObsidianSurface,
+                        border = BorderStroke(1.dp, ObsidianHairline),
+                    ) {
+                        Column(
+                            modifier = Modifier.padding(16.dp),
+                            verticalArrangement = Arrangement.spacedBy(4.dp),
+                        ) {
+                            Text(
+                                text = if (!anyConfigured) "No lighting clouds connected" else "No bulbs in this room filter",
+                                style = MaterialTheme.typography.titleSmall,
+                                fontWeight = FontWeight.Bold,
+                                color = MaterialTheme.colorScheme.onSurface,
+                            )
+                            Text(
+                                text = if (!anyConfigured) {
+                                    "Open System to configure Tuya / Lepro+ or enable Boardroom Demo Mode."
+                                } else {
+                                    "Tap Sync above or switch room filter chips."
+                                },
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                        }
+                    }
+                }
+            } else {
+                items(filteredTuyaBulbs, key = { "lights_tuya_${it.id}" }) { device ->
+                    val room = TuyaPrefs.resolveRoom(
+                        assignments = tuyaRoomAssignments,
+                        itemKey = TuyaPrefs.bulbAssignmentKey(device.id),
+                        itemName = device.name,
+                    )
+                    TactileBulbSliderCard(
+                        name = device.name,
+                        subtitle = "${room.label} • Tuya${if (!device.online) " • Offline" else ""}",
+                        isOn = device.isOn,
+                        isOnline = device.online,
+                        isBusy = device.id in busyBulbIds,
+                        supportsBrightness = device.brightnessCode != null,
+                        brightnessPercent = device.brightnessPercent,
+                        accentColor = ChampagneGold,
+                        onToggle = { toggleTuya(device, it) },
+                        onBrightnessCommit = { commitTuyaBrightness(device, it) },
+                    )
+                }
+
+                items(filteredLeproBulbs, key = { "lights_lepro_${it.id}" }) { device ->
+                    val room = LeproPrefs.resolveRoom(
+                        assignments = leproRoomAssignments,
+                        itemKey = LeproPrefs.bulbAssignmentKey(device.id),
+                        itemName = device.name,
+                    )
+                    TactileBulbSliderCard(
+                        name = device.name,
+                        subtitle = "${room.label} • Lepro+${if (!device.online) " • Offline" else ""}",
+                        isOn = device.isOn,
+                        isOnline = device.online,
+                        isBusy = device.id in busyBulbIds,
+                        supportsBrightness = true,
+                        brightnessPercent = device.brightnessPercent,
+                        accentColor = ChampagneGold,
+                        onToggle = { toggleLepro(device, it) },
+                        onBrightnessCommit = { commitLeproBrightness(device, it) },
+                    )
+                }
+            }
+
+            // 4. Custom Saved Scenes (duplicates of Horror/Docs/Wildlife excluded)
+            item(key = "custom_scenes_header") {
+                Spacer(modifier = Modifier.height(4.dp))
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                ) {
+                    Text(
+                        text = "Saved Scenes",
+                        style = MaterialTheme.typography.titleMedium,
+                        fontWeight = FontWeight.Bold,
+                        color = MaterialTheme.colorScheme.onBackground,
+                    )
+                    TextButton(
+                        onClick = onOpenSystem,
+                        contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp),
+                    ) {
+                        Text("Manage in System →", fontSize = 12.sp, color = ChampagneGold)
+                    }
+                }
+            }
+
+            if (customSavedScenes.isEmpty()) {
+                item(key = "custom_scenes_empty") {
+                    Surface(
+                        onClick = onOpenSystem,
+                        modifier = Modifier.fillMaxWidth(),
+                        shape = RoundedCornerShape(18.dp),
+                        color = ObsidianSurface,
+                        border = BorderStroke(1.dp, ObsidianHairline),
+                    ) {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(14.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                        ) {
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    text = "No custom snapshots yet",
+                                    style = MaterialTheme.typography.titleSmall,
+                                    fontWeight = FontWeight.SemiBold,
+                                )
+                                Text(
+                                    text = "Open System → Snapshot Current Lights to capture a custom room look.",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                )
+                            }
+                            Text("›", style = MaterialTheme.typography.headlineSmall, color = ChampagneGold)
+                        }
+                    }
+                }
+            } else {
+                val sceneRows = customSavedScenes.chunked(2)
+                items(sceneRows, key = { row -> row.joinToString("_") { it.id } }) { rowScenes ->
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                    ) {
+                        rowScenes.forEach { scene ->
+                            val spotPreset = SpotlightPreset.fromKey(scene.spotlightState?.activeColorKey)
+                            val accent = spotPreset?.let { Color(it.swatchHex) } ?: ChampagneGold
+                            val isActivating = activatingSceneId == scene.id
+                            Surface(
+                                onClick = { activateCustomScene(scene) },
+                                enabled = activatingSceneId == null,
+                                modifier = Modifier.weight(1f),
+                                shape = RoundedCornerShape(18.dp),
+                                color = ObsidianSurface,
+                                border = BorderStroke(1.dp, accent.copy(alpha = 0.45f)),
+                            ) {
+                                Column(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .padding(14.dp),
+                                    verticalArrangement = Arrangement.spacedBy(6.dp),
+                                ) {
+                                    Row(
+                                        modifier = Modifier.fillMaxWidth(),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.SpaceBetween,
+                                    ) {
+                                        Box(
+                                            modifier = Modifier
+                                                .size(11.dp)
+                                                .clip(CircleShape)
+                                                .background(accent),
+                                        )
+                                        if (isActivating) {
+                                            CircularProgressIndicator(
+                                                modifier = Modifier.size(14.dp),
+                                                strokeWidth = 2.dp,
+                                                color = accent,
+                                            )
+                                        } else {
+                                            Text("▶", fontSize = 11.sp, color = accent)
+                                        }
+                                    }
+                                    Text(
+                                        text = scene.name,
+                                        style = MaterialTheme.typography.titleSmall,
+                                        fontWeight = FontWeight.Bold,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                    )
+                                    Text(
+                                        text = scene.subtitle(),
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                    )
+                                }
+                            }
+                        }
+                        if (rowScenes.size == 1) {
+                            Spacer(modifier = Modifier.weight(1f))
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun CompactSpotlightStripCard(
+    shadowState: SpotlightShadowState,
+    busyPresetKey: String?,
+    onSelectPreset: (SpotlightPreset) -> Unit,
+) {
+    val activeSwatch = SpotlightPreset.fromKey(shadowState.activeColorKey)
+        ?.let { Color(it.swatchHex) }
+        ?: ChampagneGold
+
+    Surface(
+        modifier = Modifier.fillMaxWidth(),
+        shape = RoundedCornerShape(18.dp),
+        color = ObsidianSurface,
+        border = BorderStroke(1.dp, activeSwatch.copy(alpha = 0.45f)),
+    ) {
+        Column(
+            modifier = Modifier.padding(14.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp),
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween,
+            ) {
+                Text(
+                    text = "IR Spotlights",
+                    style = MaterialTheme.typography.titleSmall,
+                    fontWeight = FontWeight.Bold,
+                    color = MaterialTheme.colorScheme.onSurface,
+                )
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .size(8.dp)
+                            .clip(CircleShape)
+                            .background(activeSwatch),
+                    )
+                    Text(
+                        text = shadowState.activeColorLabel,
+                        style = MaterialTheme.typography.labelSmall,
+                        fontWeight = FontWeight.SemiBold,
+                        color = activeSwatch,
+                        softWrap = false,
+                        maxLines = 1,
+                    )
+                }
+            }
+
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+            ) {
+                SpotlightPreset.entries.forEach { preset ->
+                    val swatch = Color(preset.swatchHex)
+                    val selected = shadowState.activeColorKey == preset.key
+                    val busy = busyPresetKey == preset.key
+                    val shortLabel = when (preset) {
+                        SpotlightPreset.WARM_WHITE -> "Warm"
+                        else -> preset.label
+                    }
+                    val pillBg by animateColorAsState(
+                        targetValue = if (selected) swatch.copy(alpha = 0.24f) else ObsidianSurfaceElevated,
+                        animationSpec = spring(dampingRatio = Spring.DampingRatioMediumBouncy),
+                        label = "spotBg_${preset.key}",
+                    )
+                    val pillBorder by animateColorAsState(
+                        targetValue = if (selected) swatch else ObsidianHairline,
+                        animationSpec = spring(dampingRatio = Spring.DampingRatioMediumBouncy),
+                        label = "spotBorder_${preset.key}",
+                    )
+
+                    Surface(
+                        modifier = Modifier
+                            .weight(1f)
+                            .clip(RoundedCornerShape(12.dp))
+                            .clickable(enabled = busyPresetKey == null) { onSelectPreset(preset) },
+                        shape = RoundedCornerShape(12.dp),
+                        color = pillBg,
+                        border = BorderStroke(if (selected) 1.5.dp else 1.dp, pillBorder),
+                    ) {
+                        Column(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(vertical = 8.dp, horizontal = 4.dp),
+                            horizontalAlignment = Alignment.CenterHorizontally,
+                            verticalArrangement = Arrangement.spacedBy(4.dp),
+                        ) {
+                            if (busy) {
+                                CircularProgressIndicator(
+                                    modifier = Modifier.size(10.dp),
+                                    strokeWidth = 1.8.dp,
+                                    color = swatch,
+                                )
+                            } else {
+                                Box(
+                                    modifier = Modifier
+                                        .size(10.dp)
+                                        .clip(CircleShape)
+                                        .background(swatch),
+                                )
+                            }
+                            Text(
+                                text = shortLabel,
+                                fontSize = 11.sp,
+                                fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
+                                color = if (selected) MaterialTheme.colorScheme.onSurface else MaterialTheme.colorScheme.onSurfaceVariant,
+                                softWrap = false,
+                                maxLines = 1,
+                            )
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun TactileBulbSliderCard(
+    name: String,
+    subtitle: String,
+    isOn: Boolean,
+    isOnline: Boolean,
+    isBusy: Boolean,
+    supportsBrightness: Boolean,
+    brightnessPercent: Int,
+    accentColor: Color,
+    onToggle: (Boolean) -> Unit,
+    onBrightnessCommit: (Int) -> Unit,
+) {
+    var sliderVal by remember(name, brightnessPercent) {
+        mutableFloatStateOf(brightnessPercent.coerceIn(1, 100).toFloat())
+    }
+    val displayPct = sliderVal.roundToInt().coerceIn(1, 100)
+
+    val borderColor by animateColorAsState(
+        targetValue = if (isOn) accentColor.copy(alpha = 0.55f) else ObsidianHairline,
+        animationSpec = spring(dampingRatio = Spring.DampingRatioMediumBouncy),
+        label = "bulbBorder_$name",
+    )
+    val borderWidth by animateDpAsState(
+        targetValue = if (isOn) 1.4.dp else 1.dp,
+        animationSpec = spring(dampingRatio = Spring.DampingRatioMediumBouncy),
+        label = "bulbBorderW_$name",
+    )
+
+    Surface(
+        modifier = Modifier.fillMaxWidth(),
+        shape = RoundedCornerShape(18.dp),
+        color = ObsidianSurface,
+        border = BorderStroke(borderWidth, borderColor),
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 14.dp, vertical = 12.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(12.dp),
+            ) {
+                Box(
+                    modifier = Modifier
+                        .size(38.dp)
+                        .clip(CircleShape)
+                        .background(
+                            if (isOn) accentColor.copy(alpha = 0.20f) else ObsidianSurfaceElevated
+                        ),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Text(
+                        text = if (isOn) "☀" else "☾",
+                        fontSize = 16.sp,
+                        color = if (isOn) accentColor else MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
+
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                        text = name,
+                        style = MaterialTheme.typography.titleSmall,
+                        fontWeight = FontWeight.Bold,
+                        color = MaterialTheme.colorScheme.onSurface,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .size(7.dp)
+                                .clip(CircleShape)
+                                .background(if (isOnline) OnlineGreen else OfflineMuted),
+                        )
+                        Text(
+                            text = subtitle,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                    }
+                }
+
+                if (isBusy) {
+                    CircularProgressIndicator(
+                        modifier = Modifier.size(20.dp),
+                        strokeWidth = 2.dp,
+                        color = ChampagneGold,
+                    )
+                } else {
+                    Switch(
+                        checked = isOn,
+                        onCheckedChange = onToggle,
+                    )
+                }
+            }
+
+            if (supportsBrightness) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                ) {
+                    Slider(
+                        value = sliderVal,
+                        onValueChange = { sliderVal = it },
+                        onValueChangeFinished = { onBrightnessCommit(displayPct) },
+                        valueRange = 1f..100f,
+                        enabled = !isBusy,
+                        modifier = Modifier.weight(1f),
+                        colors = SliderDefaults.colors(
+                            thumbColor = if (isOn) accentColor else MaterialTheme.colorScheme.onSurfaceVariant,
+                            activeTrackColor = if (isOn) accentColor else MaterialTheme.colorScheme.outline,
+                            inactiveTrackColor = ObsidianSurfaceElevated,
+                        ),
+                    )
+                    Text(
+                        text = "$displayPct%",
+                        style = MaterialTheme.typography.labelMedium,
+                        fontWeight = FontWeight.Bold,
+                        color = if (isOn) accentColor else MaterialTheme.colorScheme.onSurfaceVariant,
+                        softWrap = false,
+                        maxLines = 1,
+                    )
+                }
+            }
+        }
+    }
+}

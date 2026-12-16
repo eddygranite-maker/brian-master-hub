@@ -986,7 +986,7 @@ private fun SettingsActionRow(
 }
 
 @Composable
-private fun LiveVoiceSettingsDialog(
+internal fun LiveVoiceSettingsDialog(
     initialConfig: GeminiLiveConfig,
     onDismiss: () -> Unit,
     onSave: (apiKeyOverride: String, voiceName: String) -> Unit,

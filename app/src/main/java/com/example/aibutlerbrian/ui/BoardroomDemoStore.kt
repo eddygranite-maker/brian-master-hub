@@ -1,0 +1,363 @@
+package com.example.aibutlerbrian.ui
+
+import android.content.Context
+import androidx.core.content.edit
+import com.example.aibutlerbrian.lighting.SavedLightingScene
+import com.example.aibutlerbrian.lighting.SpotlightPreset
+import com.example.aibutlerbrian.lighting.SpotlightShadowState
+import com.example.aibutlerbrian.macros.CinemaPreset
+import com.example.aibutlerbrian.tuya.LightingRoom
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.update
+
+data class DemoBulb(
+    val id: String,
+    val name: String,
+    val room: LightingRoom,
+    val providerLabel: String,
+    val isOn: Boolean,
+    val brightnessPercent: Int,
+    val colorLabel: String,
+    val accentHex: Long,
+    val isFlashTarget: Boolean = false,
+)
+
+data class BoardroomDemoState(
+    val enabled: Boolean = false,
+    val activePreset: CinemaPreset? = null,
+    val cinemaModeActive: Boolean = false,
+    val cinemaBangActive: Boolean = false,
+    val cinemaBangFlashCount: Int = 0,
+    val spotlightShadow: SpotlightShadowState = SpotlightShadowState(
+        activeColorKey = SpotlightPreset.WARM_WHITE.key,
+        activeColorLabel = SpotlightPreset.WARM_WHITE.label,
+        tuyaSceneName = "Spots Warm White",
+    ),
+    val bulbs: List<DemoBulb> = defaultDemoBulbs(),
+    val lastTvStatus: String = "Living Room TV • Connected (Demo)",
+    val lastBanner: String? = null,
+) {
+    val onBulbCount: Int get() = bulbs.count { it.isOn }
+}
+
+internal fun defaultDemoBulbs(): List<DemoBulb> = listOf(
+    DemoBulb(
+        id = "demo_big_lamp",
+        name = "Big Lamp",
+        room = LightingRoom.LIVING_ROOM,
+        providerLabel = "Lepro+ RGB",
+        isOn = true,
+        brightnessPercent = 78,
+        colorLabel = "Warm Amber",
+        accentHex = 0xFFE5C07BL,
+        isFlashTarget = true,
+    ),
+    DemoBulb(
+        id = "demo_little_lamp",
+        name = "Little Lamp",
+        room = LightingRoom.LIVING_ROOM,
+        providerLabel = "Tuya LAN",
+        isOn = true,
+        brightnessPercent = 45,
+        colorLabel = "Warm Amber",
+        accentHex = 0xFFE5C07BL,
+    ),
+    DemoBulb(
+        id = "demo_brothers",
+        name = "Brothers",
+        room = LightingRoom.LIVING_ROOM,
+        providerLabel = "Tuya RGB",
+        isOn = true,
+        brightnessPercent = 60,
+        colorLabel = "Warm Amber",
+        accentHex = 0xFFE5C07BL,
+    ),
+    DemoBulb(
+        id = "demo_bedside",
+        name = "Bedside Light",
+        room = LightingRoom.BEDROOM,
+        providerLabel = "Tuya CCT",
+        isOn = false,
+        brightnessPercent = 30,
+        colorLabel = "Soft White",
+        accentHex = 0xFFF3DDB0L,
+    ),
+)
+
+internal fun defaultDemoSavedScenes(): List<SavedLightingScene> = listOf(
+    SavedLightingScene(
+        id = "demo_scene_evening",
+        name = "Evening Lounge",
+        bulbs = emptyList(),
+        spotlightState = SpotlightShadowState(
+            activeColorKey = SpotlightPreset.WARM_WHITE.key,
+            activeColorLabel = SpotlightPreset.WARM_WHITE.label,
+        ),
+    ),
+    SavedLightingScene(
+        id = "demo_scene_reading",
+        name = "Late Reading",
+        bulbs = emptyList(),
+        spotlightState = SpotlightShadowState(
+            activeColorKey = SpotlightPreset.OFF.key,
+            activeColorLabel = SpotlightPreset.OFF.label,
+        ),
+    ),
+)
+
+/**
+ * Boardroom Demo Mode state controller.
+ * When enabled from System, simulates instant local lighting, IR spotlight,
+ * Cinema Bang, and TV/Concierge state changes without network errors.
+ */
+object BoardroomDemoStore {
+    private const val PREFS_NAME = "ai_brian_boardroom_demo"
+    private const val KEY_ENABLED = "boardroom_demo_enabled"
+
+    private val _state = MutableStateFlow(BoardroomDemoState())
+    val state: StateFlow<BoardroomDemoState> = _state.asStateFlow()
+
+    @Volatile
+    private var loaded = false
+
+    fun ensureLoaded(context: Context) {
+        if (loaded) return
+        val enabled = context.applicationContext
+            .getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+            .getBoolean(KEY_ENABLED, false)
+        _state.update { it.copy(enabled = enabled) }
+        loaded = true
+    }
+
+    fun setEnabled(context: Context, enabled: Boolean) {
+        loaded = true
+        context.applicationContext
+            .getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+            .edit {
+                putBoolean(KEY_ENABLED, enabled)
+            }
+        _state.update { current ->
+            if (enabled) {
+                current.copy(
+                    enabled = true,
+                    lastTvStatus = "Living Room TV • Connected (Demo)",
+                    lastBanner = "Boardroom Demo Mode active — instant local simulation enabled.",
+                )
+            } else {
+                current.copy(
+                    enabled = false,
+                    cinemaBangActive = false,
+                    lastBanner = null,
+                )
+            }
+        }
+    }
+
+    fun applyGenrePreset(preset: CinemaPreset): String {
+        val spot = preset.spotlightPreset
+        _state.update { st ->
+            st.copy(
+                activePreset = preset,
+                cinemaModeActive = true,
+                bulbs = st.bulbs.map { bulb ->
+                    if (bulb.room == LightingRoom.LIVING_ROOM) {
+                        bulb.copy(
+                            isOn = true,
+                            brightnessPercent = 100,
+                            colorLabel = preset.colorName,
+                            accentHex = preset.swatchHex,
+                        )
+                    } else {
+                        bulb
+                    }
+                },
+                spotlightShadow = SpotlightShadowState(
+                    activeColorKey = spot.key,
+                    activeColorLabel = spot.label,
+                    tuyaSceneName = "Spots ${spot.label}",
+                    updatedAtMillis = System.currentTimeMillis(),
+                ),
+                lastBanner = "${preset.label} (${preset.colorName}) — Big, Little (static), Spots & Brothers • Flash: Big Lamp",
+            )
+        }
+        return _state.value.lastBanner.orEmpty()
+    }
+
+    fun applyCinemaMode(): String {
+        _state.update { st ->
+            st.copy(
+                cinemaModeActive = true,
+                bulbs = st.bulbs.map { bulb ->
+                    if (bulb.room == LightingRoom.LIVING_ROOM) {
+                        bulb.copy(
+                            isOn = true,
+                            brightnessPercent = 18,
+                            colorLabel = "Cinema Dim",
+                            accentHex = 0xFFE5C07BL,
+                        )
+                    } else {
+                        bulb
+                    }
+                },
+                spotlightShadow = SpotlightShadowState(
+                    activeColorKey = SpotlightPreset.OFF.key,
+                    activeColorLabel = SpotlightPreset.OFF.label,
+                    tuyaSceneName = "Spots Off",
+                    updatedAtMillis = System.currentTimeMillis(),
+                ),
+                lastTvStatus = "Living Room TV • Cinema Mode Active (Demo)",
+                lastBanner = "Cinema Mode active — Living Room dimmed to 18% • TV awake.",
+            )
+        }
+        return _state.value.lastBanner.orEmpty()
+    }
+
+    fun applyGoodnight(): String {
+        _state.update { st ->
+            st.copy(
+                activePreset = null,
+                cinemaModeActive = false,
+                cinemaBangActive = false,
+                bulbs = st.bulbs.map { it.copy(isOn = false) },
+                spotlightShadow = SpotlightShadowState(
+                    activeColorKey = SpotlightPreset.OFF.key,
+                    activeColorLabel = SpotlightPreset.OFF.label,
+                    tuyaSceneName = "Spots Off",
+                    updatedAtMillis = System.currentTimeMillis(),
+                ),
+                lastTvStatus = "Living Room TV • Standby (Demo)",
+                lastBanner = "Goodnight — All lights & spots off • TV off • Cinema Bang stopped.",
+            )
+        }
+        return _state.value.lastBanner.orEmpty()
+    }
+
+    fun setAllLightsPower(turnOn: Boolean): String {
+        val spot = if (turnOn) SpotlightPreset.WARM_WHITE else SpotlightPreset.OFF
+        _state.update { st ->
+            st.copy(
+                activePreset = if (turnOn) st.activePreset else null,
+                bulbs = st.bulbs.map { bulb ->
+                    bulb.copy(
+                        isOn = turnOn,
+                        brightnessPercent = if (turnOn && bulb.brightnessPercent < 20) 75 else bulb.brightnessPercent,
+                    )
+                },
+                spotlightShadow = SpotlightShadowState(
+                    activeColorKey = spot.key,
+                    activeColorLabel = spot.label,
+                    tuyaSceneName = "Spots ${spot.label}",
+                    updatedAtMillis = System.currentTimeMillis(),
+                ),
+                lastBanner = if (turnOn) {
+                    "Demo: All lights on (${st.bulbs.size}/${st.bulbs.size}) • Spots Warm White."
+                } else {
+                    "Demo: All lights & spots off."
+                },
+            )
+        }
+        return _state.value.lastBanner.orEmpty()
+    }
+
+    fun toggleBulb(bulbId: String, turnOn: Boolean) {
+        _state.update { st ->
+            st.copy(
+                bulbs = st.bulbs.map { if (it.id == bulbId) it.copy(isOn = turnOn) else it },
+            )
+        }
+    }
+
+    fun setBulbBrightness(bulbId: String, brightnessPercent: Int) {
+        val clamped = brightnessPercent.coerceIn(1, 100)
+        _state.update { st ->
+            st.copy(
+                bulbs = st.bulbs.map {
+                    if (it.id == bulbId) it.copy(isOn = true, brightnessPercent = clamped) else it
+                },
+            )
+        }
+    }
+
+    fun setSpotlightPreset(preset: SpotlightPreset): String {
+        _state.update { st ->
+            st.copy(
+                spotlightShadow = SpotlightShadowState(
+                    activeColorKey = preset.key,
+                    activeColorLabel = preset.label,
+                    tuyaSceneName = "Spots ${preset.label}",
+                    updatedAtMillis = System.currentTimeMillis(),
+                ),
+                lastBanner = "Demo: IR Spotlights → ${preset.label}.",
+            )
+        }
+        return _state.value.lastBanner.orEmpty()
+    }
+
+    fun toggleCinemaBang(): String {
+        _state.update { st ->
+            val next = !st.cinemaBangActive
+            val nextFlashes = if (next) st.cinemaBangFlashCount + 1 else st.cinemaBangFlashCount
+            st.copy(
+                cinemaBangActive = next,
+                cinemaBangFlashCount = nextFlashes,
+                lastBanner = if (next) {
+                    "Demo: Cinema Bang live — listening for sub-bass impacts (<180Hz)."
+                } else {
+                    "Demo: Cinema Bang stopped."
+                },
+            )
+        }
+        return _state.value.lastBanner.orEmpty()
+    }
+
+    fun activateSavedScene(scene: SavedLightingScene): String {
+        val spotPreset = SpotlightPreset.fromKey(scene.spotlightState?.activeColorKey) ?: SpotlightPreset.WARM_WHITE
+        _state.update { st ->
+            st.copy(
+                activePreset = null,
+                bulbs = st.bulbs.map { bulb ->
+                    if (scene.name.contains("Reading", ignoreCase = true)) {
+                        bulb.copy(
+                            isOn = bulb.room == LightingRoom.BEDROOM || bulb.name.contains("Little", ignoreCase = true),
+                            brightnessPercent = 35,
+                            colorLabel = "Warm White",
+                            accentHex = 0xFFE5C07BL,
+                        )
+                    } else {
+                        bulb.copy(
+                            isOn = bulb.room == LightingRoom.LIVING_ROOM,
+                            brightnessPercent = 65,
+                            colorLabel = "Warm Amber",
+                            accentHex = 0xFFE5C07BL,
+                        )
+                    }
+                },
+                spotlightShadow = SpotlightShadowState(
+                    activeColorKey = spotPreset.key,
+                    activeColorLabel = spotPreset.label,
+                    tuyaSceneName = "Spots ${spotPreset.label}",
+                    updatedAtMillis = System.currentTimeMillis(),
+                ),
+                lastBanner = "Demo: Activated '${scene.name}' (Spots → ${spotPreset.label}).",
+            )
+        }
+        return _state.value.lastBanner.orEmpty()
+    }
+
+    fun recordTvAction(summary: String): String {
+        _state.update { st ->
+            st.copy(
+                lastTvStatus = summary,
+                lastBanner = summary,
+            )
+        }
+        return summary
+    }
+
+    fun resetForTest() {
+        _state.value = BoardroomDemoState()
+        loaded = false
+    }
+}

@@ -657,9 +657,9 @@ internal fun LightingSetupScreen(
             OutlinedButton(
                 onClick = onBack,
                 shape = RoundedCornerShape(12.dp),
-                contentPadding = PaddingValues(horizontal = 10.dp, vertical = 8.dp),
+                contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp),
             ) {
-                Text("← Lighting", fontSize = 12.sp)
+                Text("← Back", fontSize = 12.sp, softWrap = false, maxLines = 1)
             }
 
             Column(modifier = Modifier.weight(1f)) {
@@ -2082,7 +2082,7 @@ private fun RgbColorControlSection(
 }
 
 @Composable
-private fun SpotlightMappingEditorDialog(
+internal fun SpotlightMappingEditorDialog(
     preset: SpotlightPreset,
     currentMapping: SpotlightSceneMapping?,
     discoveredScenes: List<TuyaScene>,
@@ -2107,7 +2107,7 @@ private fun SpotlightMappingEditorDialog(
 }
 
 @Composable
-private fun TuyaSceneMappingEditorDialog(
+internal fun TuyaSceneMappingEditorDialog(
     title: String,
     namePlaceholder: String,
     initialHomeId: String,
@@ -2235,7 +2235,7 @@ private fun TuyaSceneMappingEditorDialog(
 }
 
 @Composable
-private fun CinemaMacroSetupCard(
+internal fun CinemaMacroSetupCard(
     config: CinemaMacroConfig,
     savedScenes: List<SavedLightingScene>,
     onUpdateConfig: (CinemaMacroConfig) -> Unit,
