@@ -34,7 +34,8 @@ object LiveVoicePrefs {
     fun load(context: Context): GeminiLiveConfig {
         val prefs = context.applicationContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
         val savedOverride = prefs.getString(KEY_API_KEY, null).orEmpty().trim()
-        val builtInKey = BuildConfig.GEMINI_API_KEY.trim()
+        val builtInKey = BuildConfig.GEMINI_LIVE_API_KEY.trim()
+            .ifBlank { BuildConfig.GEMINI_API_KEY.trim() }
         val resolvedKey = savedOverride.ifBlank { builtInKey }
         val rawModel = BuildConfig.GEMINI_LIVE_MODEL.trim().ifBlank { DEFAULT_MODEL }
         val resolvedModel = if (rawModel.startsWith("models/")) rawModel else "models/$rawModel"

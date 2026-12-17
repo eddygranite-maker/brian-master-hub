@@ -1002,11 +1002,12 @@ internal fun LiveVoiceSettingsDialog(
         title = { Text("Gemini Live Voice", fontWeight = FontWeight.Bold) },
         text = {
             Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                val hasBuiltInGeminiKey = BuildConfig.GEMINI_LIVE_API_KEY.isNotBlank() || BuildConfig.GEMINI_API_KEY.isNotBlank()
                 Text(
-                    text = if (BuildConfig.GEMINI_API_KEY.isNotBlank()) {
+                    text = if (hasBuiltInGeminiKey) {
                         "Connects directly to Gemini Live (${initialConfig.shortModelLabel}) using the key from local.properties. Leave the field blank to keep using it."
                     } else {
-                        "Connects directly to Gemini Live (${initialConfig.shortModelLabel}) with no custom server. Paste your Gemini API key below or set GEMINI_API_KEY in local.properties."
+                        "Connects directly to Gemini Live (${initialConfig.shortModelLabel}) with no custom server. Paste your Gemini API key below or set GEMINI_LIVE_API_KEY in local.properties."
                     },
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,

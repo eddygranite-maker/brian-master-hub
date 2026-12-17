@@ -2360,6 +2360,9 @@ internal fun CinemaMacroSetupCard(
 
             HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
 
+            val context = LocalContext.current
+            var leproPackageDraft by remember { mutableStateOf(LeproPrefs.loadLaunchPackageName(context)) }
+
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 verticalAlignment = Alignment.CenterVertically,
@@ -2384,6 +2387,18 @@ internal fun CinemaMacroSetupCard(
                     },
                 )
             }
+
+            OutlinedTextField(
+                value = leproPackageDraft,
+                onValueChange = { updated ->
+                    leproPackageDraft = updated
+                    LeproPrefs.saveLaunchPackageName(context, updated)
+                },
+                modifier = Modifier.fillMaxWidth(),
+                label = { Text("Lepro App Package") },
+                placeholder = { Text("e.g. com.lepro.smart (auto-detect if blank)") },
+                singleLine = true,
+            )
         }
     }
 }

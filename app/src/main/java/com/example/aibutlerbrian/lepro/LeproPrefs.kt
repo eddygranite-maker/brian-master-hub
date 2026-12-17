@@ -1,6 +1,7 @@
 package com.example.aibutlerbrian.lepro
 
 import android.content.Context
+import com.example.aibutlerbrian.BuildConfig
 import com.example.aibutlerbrian.tuya.LightingRoom
 import org.json.JSONObject
 import java.util.Locale
@@ -47,6 +48,7 @@ object LeproPrefs {
     private const val PREFS_NAME = "ai_brian_lepro_lighting"
     private const val KEY_EMAIL = "email"
     private const val KEY_PASSWORD = "password"
+    private const val KEY_PACKAGE_NAME = "lepro_package_name"
     private const val KEY_ROOM_ASSIGNMENTS = "room_assignments"
 
     private const val KEY_SESSION_EMAIL = "session_email"
@@ -65,6 +67,23 @@ object LeproPrefs {
 
     private fun prefs(context: Context) =
         context.applicationContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+
+    fun loadLaunchPackageName(context: Context): String {
+        return prefs(context).getString(KEY_PACKAGE_NAME, null).orEmpty().trim()
+            .ifBlank { BuildConfig.LEPRO_PACKAGE_NAME.trim() }
+    }
+
+    fun saveLaunchPackageName(context: Context, packageName: String): String {
+        val cleaned = packageName.trim()
+        val editor = prefs(context).edit()
+        if (cleaned.isEmpty()) {
+            editor.remove(KEY_PACKAGE_NAME)
+        } else {
+            editor.putString(KEY_PACKAGE_NAME, cleaned)
+        }
+        editor.apply()
+        return cleaned.ifBlank { BuildConfig.LEPRO_PACKAGE_NAME.trim() }
+    }
 
     fun loadCredentials(context: Context): LeproCredentials {
         val sp = prefs(context)

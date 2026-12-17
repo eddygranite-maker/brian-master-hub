@@ -24,18 +24,33 @@ android {
                 file.inputStream().use { load(it) }
             }
         }
-        val geminiApiKey = (
-            localProps.getProperty("GEMINI_API_KEY")?.takeIf { it.isNotBlank() }
-                ?: providers.gradleProperty("GEMINI_API_KEY").orNull?.takeIf { it.isNotBlank() }
-                ?: System.getenv("GEMINI_API_KEY").orEmpty()
+        fun readConfigProp(name: String, default: String = ""): String = (
+            localProps.getProperty(name)?.takeIf { it.isNotBlank() }
+                ?: providers.gradleProperty(name).orNull?.takeIf { it.isNotBlank() }
+                ?: System.getenv(name)?.takeIf { it.isNotBlank() }
+                ?: default
             ).trim()
-        val geminiLiveModel = (
-            localProps.getProperty("GEMINI_LIVE_MODEL")?.takeIf { it.isNotBlank() }
-                ?: providers.gradleProperty("GEMINI_LIVE_MODEL").orNull?.takeIf { it.isNotBlank() }
-                ?: "models/gemini-2.5-flash-native-audio-preview"
-            ).trim()
+
+        val geminiLiveApiKey = readConfigProp("GEMINI_LIVE_API_KEY")
+            .ifBlank { readConfigProp("GEMINI_API_KEY") }
+        val geminiApiKey = readConfigProp("GEMINI_API_KEY")
+            .ifBlank { geminiLiveApiKey }
+        val geminiLiveModel = readConfigProp(
+            "GEMINI_LIVE_MODEL",
+            "models/gemini-2.5-flash-native-audio-preview",
+        )
+        val tuyaAccessId = readConfigProp("TUYA_ACCESS_ID")
+        val tuyaAccessSecret = readConfigProp("TUYA_ACCESS_SECRET")
+        val tuyaUserUid = readConfigProp("TUYA_USER_UID")
+        val leproPackageName = readConfigProp("LEPRO_PACKAGE_NAME")
+
         buildConfigField("String", "GEMINI_API_KEY", "\"" + geminiApiKey.escapeForBuildConfig() + "\"")
+        buildConfigField("String", "GEMINI_LIVE_API_KEY", "\"" + geminiLiveApiKey.escapeForBuildConfig() + "\"")
         buildConfigField("String", "GEMINI_LIVE_MODEL", "\"" + geminiLiveModel.escapeForBuildConfig() + "\"")
+        buildConfigField("String", "TUYA_ACCESS_ID", "\"" + tuyaAccessId.escapeForBuildConfig() + "\"")
+        buildConfigField("String", "TUYA_ACCESS_SECRET", "\"" + tuyaAccessSecret.escapeForBuildConfig() + "\"")
+        buildConfigField("String", "TUYA_USER_UID", "\"" + tuyaUserUid.escapeForBuildConfig() + "\"")
+        buildConfigField("String", "LEPRO_PACKAGE_NAME", "\"" + leproPackageName.escapeForBuildConfig() + "\"")
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
     }

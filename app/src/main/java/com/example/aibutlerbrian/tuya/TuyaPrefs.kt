@@ -1,6 +1,7 @@
 package com.example.aibutlerbrian.tuya
 
 import android.content.Context
+import com.example.aibutlerbrian.BuildConfig
 import org.json.JSONObject
 import java.util.Locale
 
@@ -41,9 +42,12 @@ object TuyaPrefs {
     fun loadCredentials(context: Context): TuyaCredentials {
         val sp = prefs(context)
         return TuyaCredentials(
-            accessId = sp.getString(KEY_ACCESS_ID, "").orEmpty().trim(),
-            accessSecret = sp.getString(KEY_ACCESS_SECRET, "").orEmpty().trim(),
+            accessId = sp.getString(KEY_ACCESS_ID, "").orEmpty().trim()
+                .ifBlank { BuildConfig.TUYA_ACCESS_ID.trim() },
+            accessSecret = sp.getString(KEY_ACCESS_SECRET, "").orEmpty().trim()
+                .ifBlank { BuildConfig.TUYA_ACCESS_SECRET.trim() },
             userUid = sp.getString(KEY_USER_UID, "").orEmpty().trim()
+                .ifBlank { BuildConfig.TUYA_USER_UID.trim() },
         )
     }
 

@@ -164,11 +164,13 @@ class RealtimeVoiceActivity : ComponentActivity() {
 
     private fun startLiveSession() {
         val voiceConfig = LiveVoicePrefs.load(this)
-        val effectiveKey = voiceConfig.apiKey.ifBlank { BuildConfig.GEMINI_API_KEY.trim() }
+        val effectiveKey = voiceConfig.apiKey
+            .ifBlank { BuildConfig.GEMINI_LIVE_API_KEY.trim() }
+            .ifBlank { BuildConfig.GEMINI_API_KEY.trim() }
         if (effectiveKey.isBlank()) {
             showError(
-                title = "Missing GEMINI_API_KEY",
-                detail = "Missing GEMINI_API_KEY in local.properties",
+                title = "Missing GEMINI_LIVE_API_KEY",
+                detail = "Missing GEMINI_LIVE_API_KEY (or GEMINI_API_KEY) in local.properties",
             )
             return
         }

@@ -115,6 +115,14 @@ class SmartTriggerAndMacroTest {
         assertEquals("com.lepro.lampux", MacroRunner.selectLeproPackage(packageFallback))
 
         assertNull(MacroRunner.selectLeproPackage(listOf("com.netflix.mediaclient" to "Netflix")))
+
+        val candidates = MacroRunner.buildLeproPackageCandidates(
+            configuredPackage = "com.custom.lepro",
+            resolvedPackage = "com.lepro.plus",
+        )
+        assertEquals("com.custom.lepro", candidates.first())
+        assertEquals("com.lepro.plus", candidates[1])
+        assertTrue(candidates.contains("com.lepro.smart"))
     }
 
     @Test

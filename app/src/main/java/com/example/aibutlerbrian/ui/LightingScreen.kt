@@ -1584,9 +1584,9 @@ internal fun TuyaSettingsDialog(
     onSave: (accessId: String, accessSecret: String, userUid: String) -> Unit,
 ) {
     val scope = rememberCoroutineScope()
-    var accessId by remember { mutableStateOf(initialCredentials.accessId) }
-    var accessSecret by remember { mutableStateOf(initialCredentials.accessSecret) }
-    var userUid by remember { mutableStateOf(initialCredentials.userUid) }
+    var accessId by remember(initialCredentials) { mutableStateOf(initialCredentials.accessId) }
+    var accessSecret by remember(initialCredentials) { mutableStateOf(initialCredentials.accessSecret) }
+    var userUid by remember(initialCredentials) { mutableStateOf(initialCredentials.userUid) }
     var showSecret by remember { mutableStateOf(false) }
 
     var isTesting by remember { mutableStateOf(false) }

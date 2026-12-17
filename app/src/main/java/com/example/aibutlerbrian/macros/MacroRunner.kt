@@ -744,13 +744,26 @@ object MacroRunner {
         return null
     }
 
+    internal fun buildLeproPackageCandidates(
+        configuredPackage: String,
+        resolvedPackage: String?,
+    ): List<String> = buildList {
+        val cleanConfigured = configuredPackage.trim()
+        if (cleanConfigured.isNotEmpty()) add(cleanConfigured)
+        val cleanResolved = resolvedPackage?.trim().orEmpty()
+        if (cleanResolved.isNotEmpty()) add(cleanResolved)
+        addAll(FALLBACK_LEPRO_PACKAGES)
+    }.distinct()
+
     /**
      * Resolves and launches the installed "Lepro" app via [PackageManager.getLaunchIntentForPackage]
      * with [Intent.FLAG_ACTIVITY_NEW_TASK] and [Intent.FLAG_ACTIVITY_CLEAR_TOP].
-     * Never throws; returns a clear human-readable status message if missing or blocked by Android.
+     * Prefers the configured/BuildConfig `LEPRO_PACKAGE_NAME` when set, then auto-detected Lepro launcher,
+     * then known fallback packages. Never throws; returns a clear human-readable status message.
      */
     suspend fun launchLeproApp(context: Context): LeproLaunchResult {
         val pm = context.packageManager
+        val configuredPkg = LeproPrefs.loadLaunchPackageName(context)
         val resolvedPkg: String? = runCatching {
             val launcherQuery = Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_LAUNCHER)
             val activities = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
@@ -768,14 +781,12 @@ object MacroRunner {
             selectLeproPackage(launchables)
         }.getOrNull()
 
-        val launchIntent: Pair<String, Intent>? = buildList {
-            if (!resolvedPkg.isNullOrBlank()) add(resolvedPkg)
-            addAll(FALLBACK_LEPRO_PACKAGES)
-        }.distinct().firstNotNullOfOrNull { pkg ->
-            runCatching { pm.getLaunchIntentForPackage(pkg) }.getOrNull()?.let { intent ->
-                pkg to intent
+        val launchIntent: Pair<String, Intent>? = buildLeproPackageCandidates(configuredPkg, resolvedPkg)
+            .firstNotNullOfOrNull { pkg ->
+                runCatching { pm.getLaunchIntentForPackage(pkg) }.getOrNull()?.let { intent ->
+                    pkg to intent
+                }
             }
-        }
 
         if (launchIntent == null) {
             return LeproLaunchResult(
