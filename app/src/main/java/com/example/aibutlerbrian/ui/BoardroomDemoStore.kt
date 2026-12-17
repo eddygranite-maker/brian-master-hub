@@ -21,6 +21,10 @@ data class DemoBulb(
     val brightnessPercent: Int,
     val colorLabel: String,
     val accentHex: Long,
+    val hue: Int = 36,
+    val saturation: Int = 1000,
+    val isColourMode: Boolean = false,
+    val supportsRgb: Boolean = true,
     val isFlashTarget: Boolean = false,
 )
 
@@ -278,6 +282,108 @@ object BoardroomDemoStore {
                 },
             )
         }
+    }
+
+    fun setBulbColor(bulbId: String, hue: Int, saturation: Int, colorLabel: String, accentHex: Long) {
+        val clampedHue = hue.coerceIn(0, 360)
+        val clampedSat = saturation.coerceIn(0, 1000)
+        _state.update { st ->
+            st.copy(
+                bulbs = st.bulbs.map { bulb ->
+                    if (bulb.id == bulbId) {
+                        bulb.copy(
+                            isOn = true,
+                            isColourMode = true,
+                            hue = clampedHue,
+                            saturation = clampedSat,
+                            colorLabel = colorLabel,
+                            accentHex = accentHex,
+                        )
+                    } else {
+                        bulb
+                    }
+                },
+            )
+        }
+    }
+
+    fun setBulbWarmWhite(bulbId: String) {
+        _state.update { st ->
+            st.copy(
+                bulbs = st.bulbs.map { bulb ->
+                    if (bulb.id == bulbId) {
+                        bulb.copy(
+                            isOn = true,
+                            isColourMode = false,
+                            colorLabel = "Warm White",
+                            accentHex = 0xFFFFD27DL,
+                        )
+                    } else {
+                        bulb
+                    }
+                },
+            )
+        }
+    }
+
+    fun applyRaveStep(hue: Int, colorLabel: String, accentHex: Long, spotPreset: SpotlightPreset) {
+        _state.update { st ->
+            st.copy(
+                cinemaBangActive = true,
+                cinemaBangFlashCount = st.cinemaBangFlashCount + 1,
+                bulbs = st.bulbs.map { bulb ->
+                    if (bulb.room == LightingRoom.LIVING_ROOM) {
+                        bulb.copy(
+                            isOn = true,
+                            isColourMode = true,
+                            hue = hue.coerceIn(0, 360),
+                            saturation = 1000,
+                            brightnessPercent = 100,
+                            colorLabel = "DnB $colorLabel",
+                            accentHex = accentHex,
+                        )
+                    } else {
+                        bulb
+                    }
+                },
+                spotlightShadow = SpotlightShadowState(
+                    activeColorKey = spotPreset.key,
+                    activeColorLabel = spotPreset.label,
+                    tuyaSceneName = "Spots ${spotPreset.label}",
+                    updatedAtMillis = System.currentTimeMillis(),
+                ),
+            )
+        }
+    }
+
+    fun returnToNormalLounge(): String {
+        _state.update { st ->
+            st.copy(
+                activePreset = null,
+                cinemaBangActive = false,
+                bulbs = st.bulbs.map { bulb ->
+                    if (bulb.room == LightingRoom.LIVING_ROOM) {
+                        bulb.copy(
+                            isOn = true,
+                            isColourMode = false,
+                            brightnessPercent = 70,
+                            colorLabel = "Warm White",
+                            accentHex = 0xFFE5C07BL,
+                        )
+                    } else {
+                        bulb
+                    }
+                },
+                spotlightShadow = SpotlightShadowState(
+                    activeColorKey = SpotlightPreset.WARM_WHITE.key,
+                    activeColorLabel = SpotlightPreset.WARM_WHITE.label,
+                    tuyaSceneName = "Spots Warm White",
+                    updatedAtMillis = System.currentTimeMillis(),
+                ),
+                lastBanner = "Returned to Lounge Warm White.",
+            )
+        }
+        return _state.value.lastBanner.orEmpty()
     }
 
     fun setSpotlightPreset(preset: SpotlightPreset): String {

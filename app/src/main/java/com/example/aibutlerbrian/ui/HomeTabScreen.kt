@@ -56,6 +56,7 @@ import com.example.aibutlerbrian.lepro.LeproPrefs
 import com.example.aibutlerbrian.lighting.LightingSceneStore
 import com.example.aibutlerbrian.lighting.SpotlightPreset
 import com.example.aibutlerbrian.macros.CinemaPreset
+import com.example.aibutlerbrian.macros.DrumAndBassController
 import com.example.aibutlerbrian.macros.MacroPrefs
 import com.example.aibutlerbrian.macros.MacroRunner
 import com.example.aibutlerbrian.macros.MacroType
@@ -94,6 +95,7 @@ internal fun HomeTabScreen(
     val liveSpotShadow by LightingSceneStore.spotlightShadowState.collectAsState()
     val savedScenes by LightingSceneStore.scenes.collectAsState()
     val cinemaBangState by CinemaBangService.state.collectAsState()
+    val partyState by DrumAndBassController.state.collectAsState()
 
     val activePreset = if (demoState.enabled) demoState.activePreset else livePreset
     val spotShadow = if (demoState.enabled) demoState.spotlightShadow else liveSpotShadow
@@ -120,6 +122,9 @@ internal fun HomeTabScreen(
         if (runningPreset != null || runningMacro != null || isBulkPowerBusy) return
         haptics.performHapticFeedback(HapticFeedbackType.LongPress)
         inlineError = null
+        if (partyState.isActive) {
+            scope.launch { DrumAndBassController.stopParty(context, isDemoMode = demoState.enabled) }
+        }
         if (demoState.enabled) {
             statusBanner = BoardroomDemoStore.applyGenrePreset(preset)
             return
@@ -145,6 +150,9 @@ internal fun HomeTabScreen(
         if (runningPreset != null || runningMacro != null || isBulkPowerBusy) return
         haptics.performHapticFeedback(HapticFeedbackType.LongPress)
         inlineError = null
+        if (partyState.isActive) {
+            scope.launch { DrumAndBassController.stopParty(context, isDemoMode = demoState.enabled) }
+        }
         if (demoState.enabled) {
             statusBanner = when (type) {
                 MacroType.CINEMA -> BoardroomDemoStore.applyCinemaMode()
@@ -458,6 +466,34 @@ internal fun HomeTabScreen(
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                         )
                     }
+                }
+
+                // 2b. Drum & Bass Party Quick-Action Card
+                item(key = "home_dnb_party_card") {
+                    DrumAndBassPartyCard(
+                        partyState = partyState,
+                        onStartParty = {
+                            haptics.performHapticFeedback(HapticFeedbackType.LongPress)
+                            inlineError = null
+                            scope.launch {
+                                statusBanner = DrumAndBassController.startParty(
+                                    context = context,
+                                    preferTv = false,
+                                    isDemoMode = demoState.enabled,
+                                )
+                            }
+                        },
+                        onStopParty = {
+                            haptics.performHapticFeedback(HapticFeedbackType.LongPress)
+                            inlineError = null
+                            scope.launch {
+                                statusBanner = DrumAndBassController.stopParty(
+                                    context = context,
+                                    isDemoMode = demoState.enabled,
+                                )
+                            }
+                        },
+                    )
                 }
 
                 // 3. All Lights On / Off Segmented Obsidian Pill

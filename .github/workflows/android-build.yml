@@ -36,6 +36,11 @@ jobs:
       - name: Build debug APK
         env:
           GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
+          GEMINI_LIVE_API_KEY: ${{ secrets.GEMINI_LIVE_API_KEY }}
+          TUYA_ACCESS_ID: ${{ secrets.TUYA_ACCESS_ID }}
+          TUYA_ACCESS_SECRET: ${{ secrets.TUYA_ACCESS_SECRET }}
+          TUYA_USER_UID: ${{ secrets.TUYA_USER_UID }}
+          LEPRO_PACKAGE_NAME: ${{ secrets.LEPRO_PACKAGE_NAME }}
         run: |
           chmod +x gradlew
           ./gradlew assembleDebug --stacktrace --no-configuration-cache

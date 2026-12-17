@@ -1,11 +1,13 @@
 package com.example.aibutlerbrian.ui
 
+import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.animation.core.spring
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -23,6 +25,7 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Slider
@@ -44,7 +47,9 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalHapticFeedback
@@ -74,12 +79,39 @@ import kotlinx.coroutines.async
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.launch
 
+internal data class BulbColorSwatch(
+    val id: String,
+    val label: String,
+    val isWarmWhite: Boolean,
+    val hue: Int,
+    val saturation: Int,
+    val colorHex: Long,
+)
+
+internal val PER_BULB_COLOR_SWATCHES = listOf(
+    BulbColorSwatch("warm_white", "Warm White", isWarmWhite = true, hue = 36, saturation = 280, colorHex = 0xFFFFD27DL),
+    BulbColorSwatch("red", "Red", isWarmWhite = false, hue = 0, saturation = 1000, colorHex = 0xFFE24C4BL),
+    BulbColorSwatch("orange", "Orange", isWarmWhite = false, hue = 28, saturation = 1000, colorHex = 0xFFFF8A2BL),
+    BulbColorSwatch("green", "Green", isWarmWhite = false, hue = 120, saturation = 1000, colorHex = 0xFF22C55EL),
+    BulbColorSwatch("cyan", "Cyan", isWarmWhite = false, hue = 185, saturation = 1000, colorHex = 0xFF06B6D4L),
+    BulbColorSwatch("blue", "Blue", isWarmWhite = false, hue = 240, saturation = 1000, colorHex = 0xFF3B82F6L),
+    BulbColorSwatch("purple", "Purple", isWarmWhite = false, hue = 280, saturation = 1000, colorHex = 0xFFA855F7L),
+    BulbColorSwatch("pink", "Pink", isWarmWhite = false, hue = 330, saturation = 1000, colorHex = 0xFFEC4899L),
+)
+
+private fun hsvToComposeColor(hue: Int, saturation1000: Int): Color {
+    val h = hue.coerceIn(0, 360).toFloat()
+    val s = (saturation1000.coerceIn(0, 1000) / 1000f)
+    return Color.hsv(hue = h, saturation = s, value = 1f)
+}
+
 /**
  * Tab 3: Lights — Flagship Room & Bulb Control Deck.
  * - Room filter chips (All, Living Room, Bedroom) with spring animations
  * - Single compact IR Spotlights control strip with Shadow State tracking
- * - Tactile bulb cards with inline brightness sliders (Tuya + Lepro+ or Demo bulbs)
- * - Custom Saved Scenes grid (automatically hiding Horror/Docs/Wildlife/jungle/underwater duplicates)
+ * - Tactile bulb cards with inline brightness sliders + 8 quick colour swatches + expandable HSV sliders
+ * - Brightness adjustments preserve colour mode (never silently resetting RGB bulbs to white)
+ * - Custom Saved Scenes grid (excluding Horror/Docs/Wildlife/jungle/underwater duplicates)
  */
 @Composable
 internal fun LightsTabScreen(
@@ -260,29 +292,107 @@ internal fun LightsTabScreen(
     }
 
     fun commitTuyaBrightness(device: TuyaDevice, percent: Int) {
-        val code = device.brightnessCode ?: return
-        val raw = device.percentToRawBrightness(percent)
-        val turnOnSwitch = if (!device.isOn) device.switchCode else null
         haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
         scope.launch {
             busyBulbIds = busyBulbIds + device.id
             inlineError = null
             try {
-                sharedTuyaClient.setDeviceBrightness(
+                if (device.workMode.equals("colour", ignoreCase = true) && device.colourCode != null) {
+                    val hsv = device.colourHsv
+                    val h = hsv?.h ?: 240
+                    val s = hsv?.s ?: 1000
+                    sharedTuyaClient.setDeviceColor(
+                        credentials = tuyaCredentials,
+                        device = device,
+                        hue = h,
+                        saturation = s,
+                        brightnessPercent = percent,
+                        turnOn = true,
+                    )
+                    tuyaBulbs = tuyaBulbs.map { item ->
+                        if (item.id == device.id) item.withUpdatedColourHsv(h, s, percent) else item
+                    }
+                } else {
+                    val code = device.brightnessCode ?: return@launch
+                    val raw = device.percentToRawBrightness(percent)
+                    val turnOnSwitch = if (!device.isOn) device.switchCode else null
+                    sharedTuyaClient.setDeviceBrightness(
+                        credentials = tuyaCredentials,
+                        deviceId = device.id,
+                        brightnessCode = code,
+                        brightnessValue = raw,
+                        turnOnSwitchCode = turnOnSwitch,
+                    )
+                    tuyaBulbs = tuyaBulbs.map { item ->
+                        if (item.id == device.id) {
+                            var updated = item.withUpdatedStatus(code, raw)
+                            if (turnOnSwitch != null) updated = updated.withUpdatedStatus(turnOnSwitch, true)
+                            updated
+                        } else item
+                    }
+                }
+                statusBanner = "${device.name} → $percent%"
+            } catch (e: Exception) {
+                inlineError = formatTuyaError(device.name, e)
+            } finally {
+                busyBulbIds = busyBulbIds - device.id
+            }
+        }
+    }
+
+    fun commitTuyaColor(device: TuyaDevice, hue: Int, saturation: Int, brightnessPercent: Int, label: String) {
+        haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+        scope.launch {
+            busyBulbIds = busyBulbIds + device.id
+            inlineError = null
+            try {
+                sharedTuyaClient.setDeviceColor(
                     credentials = tuyaCredentials,
-                    deviceId = device.id,
-                    brightnessCode = code,
-                    brightnessValue = raw,
-                    turnOnSwitchCode = turnOnSwitch,
+                    device = device,
+                    hue = hue,
+                    saturation = saturation,
+                    brightnessPercent = brightnessPercent,
+                    colorName = label,
+                    turnOn = true,
+                )
+                tuyaBulbs = tuyaBulbs.map { item ->
+                    if (item.id == device.id) item.withUpdatedColourHsv(hue, saturation, brightnessPercent) else item
+                }
+                statusBanner = "${device.name} → $label ($brightnessPercent%)"
+            } catch (e: Exception) {
+                inlineError = formatTuyaError(device.name, e)
+            } finally {
+                busyBulbIds = busyBulbIds - device.id
+            }
+        }
+    }
+
+    fun commitTuyaWarmWhite(device: TuyaDevice, brightnessPercent: Int) {
+        haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+        scope.launch {
+            busyBulbIds = busyBulbIds + device.id
+            inlineError = null
+            try {
+                sharedTuyaClient.setDeviceWarmWhite(
+                    credentials = tuyaCredentials,
+                    device = device,
+                    brightnessPercent = brightnessPercent,
+                    turnOn = true,
                 )
                 tuyaBulbs = tuyaBulbs.map { item ->
                     if (item.id == device.id) {
-                        var updated = item.withUpdatedStatus(code, raw)
-                        if (turnOnSwitch != null) updated = updated.withUpdatedStatus(turnOnSwitch, true)
+                        var updated = item.withUpdatedPowerState(true)
+                        if (item.hasWorkMode) updated = updated.withUpdatedStatus("work_mode", "white")
+                        item.tempCode?.let { tCode ->
+                            updated = updated.withUpdatedStatus(tCode, item.percentToRawTemp(15))
+                        }
+                        item.brightnessCode?.let { bCode ->
+                            updated = updated.withUpdatedStatus(bCode, item.percentToRawBrightness(brightnessPercent))
+                        }
                         updated
                     } else item
                 }
-                statusBanner = "${device.name} → $percent%"
+                statusBanner = "${device.name} → Warm White ($brightnessPercent%)"
             } catch (e: Exception) {
                 inlineError = formatTuyaError(device.name, e)
             } finally {
@@ -314,11 +424,103 @@ internal fun LightsTabScreen(
             busyBulbIds = busyBulbIds + device.id
             inlineError = null
             try {
-                sharedLeproClient.setDeviceBrightness(context, leproCredentials, device.id, percent, turnOn = true)
-                leproBulbs = leproBulbs.map {
-                    if (it.id == device.id) it.copy(isOn = true, isColourMode = false, brightnessRaw = raw, online = true) else it
+                if (device.isColourMode) {
+                    sharedLeproClient.setDeviceColor(
+                        context = context,
+                        credentials = leproCredentials,
+                        deviceId = device.id,
+                        hue = device.hue,
+                        saturation = device.saturation,
+                        brightnessPercent = percent,
+                        turnOn = true,
+                    )
+                    leproBulbs = leproBulbs.map {
+                        if (it.id == device.id) {
+                            it.copy(isOn = true, isColourMode = true, brightnessRaw = raw, online = true)
+                        } else it
+                    }
+                } else {
+                    sharedLeproClient.setDeviceBrightness(context, leproCredentials, device.id, percent, turnOn = true)
+                    leproBulbs = leproBulbs.map {
+                        if (it.id == device.id) {
+                            it.copy(isOn = true, isColourMode = false, brightnessRaw = raw, online = true)
+                        } else it
+                    }
                 }
                 statusBanner = "${device.name} → $percent%"
+            } catch (e: Exception) {
+                inlineError = formatLeproError(device.name, e)
+            } finally {
+                busyBulbIds = busyBulbIds - device.id
+            }
+        }
+    }
+
+    fun commitLeproColor(device: LeproDevice, hue: Int, saturation: Int, brightnessPercent: Int, label: String) {
+        val raw = LeproDevice.percentToRawBrightness(brightnessPercent)
+        haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+        scope.launch {
+            busyBulbIds = busyBulbIds + device.id
+            inlineError = null
+            try {
+                sharedLeproClient.setDeviceColor(
+                    context = context,
+                    credentials = leproCredentials,
+                    deviceId = device.id,
+                    hue = hue,
+                    saturation = saturation,
+                    brightnessPercent = brightnessPercent,
+                    turnOn = true,
+                )
+                leproBulbs = leproBulbs.map {
+                    if (it.id == device.id) {
+                        it.copy(
+                            isOn = true,
+                            isColourMode = true,
+                            hue = hue,
+                            saturation = saturation,
+                            brightnessRaw = raw,
+                            online = true,
+                        )
+                    } else it
+                }
+                statusBanner = "${device.name} → $label ($brightnessPercent%)"
+            } catch (e: Exception) {
+                inlineError = formatLeproError(device.name, e)
+            } finally {
+                busyBulbIds = busyBulbIds - device.id
+            }
+        }
+    }
+
+    fun commitLeproWarmWhite(device: LeproDevice, brightnessPercent: Int) {
+        val rawTemp = LeproDevice.percentToRawColourTemp(15)
+        val rawBright = LeproDevice.percentToRawBrightness(brightnessPercent)
+        haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+        scope.launch {
+            busyBulbIds = busyBulbIds + device.id
+            inlineError = null
+            try {
+                sharedLeproClient.setDeviceColourTemp(
+                    context = context,
+                    credentials = leproCredentials,
+                    deviceId = device.id,
+                    tempPercent = 15,
+                    brightnessPercent = brightnessPercent,
+                    turnOn = true,
+                )
+                leproBulbs = leproBulbs.map {
+                    if (it.id == device.id) {
+                        it.copy(
+                            isOn = true,
+                            isColourMode = false,
+                            colourTempRaw = rawTemp,
+                            brightnessRaw = rawBright,
+                            online = true,
+                        )
+                    } else it
+                }
+                statusBanner = "${device.name} → Warm White ($brightnessPercent%)"
             } catch (e: Exception) {
                 inlineError = formatLeproError(device.name, e)
             } finally {
@@ -510,7 +712,7 @@ internal fun LightsTabScreen(
                 )
             }
 
-            // 3. Tactile Bulb Cards with Inline Brightness Sliders
+            // 3. Tactile Bulb Cards with Inline Brightness Sliders + Per-Bulb Colour Picker
             item(key = "bulbs_section_header") {
                 Row(
                     modifier = Modifier.fillMaxWidth(),
@@ -534,13 +736,18 @@ internal fun LightsTabScreen(
             if (demoState.enabled) {
                 items(filteredDemoBulbs, key = { it.id }) { bulb ->
                     TactileBulbSliderCard(
+                        bulbKey = bulb.id,
                         name = bulb.name,
                         subtitle = "${bulb.room.label} • ${bulb.providerLabel} • ${bulb.colorLabel}",
                         isOn = bulb.isOn,
                         isOnline = true,
                         isBusy = false,
                         supportsBrightness = true,
+                        supportsRgb = bulb.supportsRgb,
                         brightnessPercent = bulb.brightnessPercent,
+                        isColourMode = bulb.isColourMode,
+                        currentHue = bulb.hue,
+                        currentSaturation = bulb.saturation,
                         accentColor = Color(bulb.accentHex),
                         onToggle = { checked ->
                             haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
@@ -549,6 +756,16 @@ internal fun LightsTabScreen(
                         onBrightnessCommit = { pct ->
                             haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                             BoardroomDemoStore.setBulbBrightness(bulb.id, pct)
+                        },
+                        onWarmWhiteClick = {
+                            haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                            BoardroomDemoStore.setBulbWarmWhite(bulb.id)
+                            statusBanner = "${bulb.name} → Warm White"
+                        },
+                        onColorCommit = { hue, sat, label, hex ->
+                            haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                            BoardroomDemoStore.setBulbColor(bulb.id, hue, sat, label, hex)
+                            statusBanner = "${bulb.name} → $label"
                         },
                     )
                 }
@@ -590,17 +807,33 @@ internal fun LightsTabScreen(
                         itemKey = TuyaPrefs.bulbAssignmentKey(device.id),
                         itemName = device.name,
                     )
+                    val isColour = device.workMode.equals("colour", ignoreCase = true) && device.colourCode != null
+                    val hsv = device.colourHsv
+                    val displayAccent = if (isColour && hsv != null) {
+                        hsvToComposeColor(hsv.h, hsv.s)
+                    } else {
+                        ChampagneGold
+                    }
                     TactileBulbSliderCard(
+                        bulbKey = "tuya_${device.id}",
                         name = device.name,
-                        subtitle = "${room.label} • Tuya${if (!device.online) " • Offline" else ""}",
+                        subtitle = "${room.label} • Tuya${if (isColour) " • Colour" else ""}${if (!device.online) " • Offline" else ""}",
                         isOn = device.isOn,
                         isOnline = device.online,
                         isBusy = device.id in busyBulbIds,
-                        supportsBrightness = device.brightnessCode != null,
-                        brightnessPercent = device.brightnessPercent,
-                        accentColor = ChampagneGold,
+                        supportsBrightness = device.brightnessCode != null || device.colourCode != null,
+                        supportsRgb = device.colourCode != null,
+                        brightnessPercent = device.effectiveBrightnessPercent,
+                        isColourMode = isColour,
+                        currentHue = hsv?.h ?: 240,
+                        currentSaturation = hsv?.s ?: 1000,
+                        accentColor = displayAccent,
                         onToggle = { toggleTuya(device, it) },
                         onBrightnessCommit = { commitTuyaBrightness(device, it) },
+                        onWarmWhiteClick = { pct -> commitTuyaWarmWhite(device, pct) },
+                        onColorCommit = { hue, sat, label, _ ->
+                            commitTuyaColor(device, hue, sat, device.effectiveBrightnessPercent, label)
+                        },
                     )
                 }
 
@@ -610,17 +843,31 @@ internal fun LightsTabScreen(
                         itemKey = LeproPrefs.bulbAssignmentKey(device.id),
                         itemName = device.name,
                     )
+                    val displayAccent = if (device.isColourMode) {
+                        hsvToComposeColor(device.hue, device.saturation)
+                    } else {
+                        ChampagneGold
+                    }
                     TactileBulbSliderCard(
+                        bulbKey = "lepro_${device.id}",
                         name = device.name,
-                        subtitle = "${room.label} • Lepro+${if (!device.online) " • Offline" else ""}",
+                        subtitle = "${room.label} • Lepro+${if (device.isColourMode) " • Colour" else ""}${if (!device.online) " • Offline" else ""}",
                         isOn = device.isOn,
                         isOnline = device.online,
                         isBusy = device.id in busyBulbIds,
                         supportsBrightness = true,
+                        supportsRgb = true,
                         brightnessPercent = device.brightnessPercent,
-                        accentColor = ChampagneGold,
+                        isColourMode = device.isColourMode,
+                        currentHue = device.hue,
+                        currentSaturation = device.saturation,
+                        accentColor = displayAccent,
                         onToggle = { toggleLepro(device, it) },
                         onBrightnessCommit = { commitLeproBrightness(device, it) },
+                        onWarmWhiteClick = { pct -> commitLeproWarmWhite(device, pct) },
+                        onColorCommit = { hue, sat, label, _ ->
+                            commitLeproColor(device, hue, sat, device.brightnessPercent, label)
+                        },
                     )
                 }
             }
@@ -876,31 +1123,53 @@ private fun CompactSpotlightStripCard(
 
 @Composable
 private fun TactileBulbSliderCard(
+    bulbKey: String,
     name: String,
     subtitle: String,
     isOn: Boolean,
     isOnline: Boolean,
     isBusy: Boolean,
     supportsBrightness: Boolean,
+    supportsRgb: Boolean,
     brightnessPercent: Int,
+    isColourMode: Boolean,
+    currentHue: Int,
+    currentSaturation: Int,
     accentColor: Color,
     onToggle: (Boolean) -> Unit,
     onBrightnessCommit: (Int) -> Unit,
+    onWarmWhiteClick: (brightnessPercent: Int) -> Unit,
+    onColorCommit: (hue: Int, saturation: Int, label: String, colorHex: Long) -> Unit,
 ) {
-    var sliderVal by remember(name, brightnessPercent) {
+    var sliderVal by remember(bulbKey, brightnessPercent) {
         mutableFloatStateOf(brightnessPercent.coerceIn(1, 100).toFloat())
     }
+    var hueSlider by remember(bulbKey, currentHue) {
+        mutableFloatStateOf(currentHue.coerceIn(0, 360).toFloat())
+    }
+    var satSlider by remember(bulbKey, currentSaturation) {
+        mutableFloatStateOf((currentSaturation.coerceIn(0, 1000) / 10f))
+    }
+    var hsvExpanded by rememberSaveable(bulbKey) { mutableStateOf(false) }
+
     val displayPct = sliderVal.roundToInt().coerceIn(1, 100)
+    val displayHue = hueSlider.roundToInt().coerceIn(0, 360)
+    val displaySatPct = satSlider.roundToInt().coerceIn(0, 100)
+    val liveHsvColor = remember(displayHue, displaySatPct) {
+        hsvToComposeColor(displayHue, displaySatPct * 10)
+    }
+
+    val effectiveAccent = if (hsvExpanded) liveHsvColor else accentColor
 
     val borderColor by animateColorAsState(
-        targetValue = if (isOn) accentColor.copy(alpha = 0.55f) else ObsidianHairline,
+        targetValue = if (isOn) effectiveAccent.copy(alpha = 0.58f) else ObsidianHairline,
         animationSpec = spring(dampingRatio = Spring.DampingRatioMediumBouncy),
-        label = "bulbBorder_$name",
+        label = "bulbBorder_$bulbKey",
     )
     val borderWidth by animateDpAsState(
         targetValue = if (isOn) 1.4.dp else 1.dp,
         animationSpec = spring(dampingRatio = Spring.DampingRatioMediumBouncy),
-        label = "bulbBorderW_$name",
+        label = "bulbBorderW_$bulbKey",
     )
 
     Surface(
@@ -925,14 +1194,14 @@ private fun TactileBulbSliderCard(
                         .size(38.dp)
                         .clip(CircleShape)
                         .background(
-                            if (isOn) accentColor.copy(alpha = 0.20f) else ObsidianSurfaceElevated
+                            if (isOn) effectiveAccent.copy(alpha = 0.22f) else ObsidianSurfaceElevated
                         ),
                     contentAlignment = Alignment.Center,
                 ) {
                     Text(
                         text = if (isOn) "☀" else "☾",
                         fontSize = 16.sp,
-                        color = if (isOn) accentColor else MaterialTheme.colorScheme.onSurfaceVariant,
+                        color = if (isOn) effectiveAccent else MaterialTheme.colorScheme.onSurfaceVariant,
                     )
                 }
 
@@ -993,8 +1262,8 @@ private fun TactileBulbSliderCard(
                         enabled = !isBusy,
                         modifier = Modifier.weight(1f),
                         colors = SliderDefaults.colors(
-                            thumbColor = if (isOn) accentColor else MaterialTheme.colorScheme.onSurfaceVariant,
-                            activeTrackColor = if (isOn) accentColor else MaterialTheme.colorScheme.outline,
+                            thumbColor = if (isOn) effectiveAccent else MaterialTheme.colorScheme.onSurfaceVariant,
+                            activeTrackColor = if (isOn) effectiveAccent else MaterialTheme.colorScheme.outline,
                             inactiveTrackColor = ObsidianSurfaceElevated,
                         ),
                     )
@@ -1002,10 +1271,192 @@ private fun TactileBulbSliderCard(
                         text = "$displayPct%",
                         style = MaterialTheme.typography.labelMedium,
                         fontWeight = FontWeight.Bold,
-                        color = if (isOn) accentColor else MaterialTheme.colorScheme.onSurfaceVariant,
+                        color = if (isOn) effectiveAccent else MaterialTheme.colorScheme.onSurfaceVariant,
                         softWrap = false,
                         maxLines = 1,
                     )
+                }
+            }
+
+            // Per-bulb compact colour swatches (Warm White, Red, Orange, Green, Cyan, Blue, Purple, Pink) + HSV toggle
+            if (supportsRgb) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                ) {
+                    Row(
+                        horizontalArrangement = Arrangement.spacedBy(7.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        PER_BULB_COLOR_SWATCHES.forEach { swatch ->
+                            val swatchColor = Color(swatch.colorHex)
+                            val isSelected = if (swatch.isWarmWhite) {
+                                isOn && !isColourMode
+                            } else {
+                                isOn && isColourMode && kotlin.math.abs(displayHue - swatch.hue) <= 14
+                            }
+                            Box(
+                                modifier = Modifier
+                                    .size(26.dp)
+                                    .clip(CircleShape)
+                                    .background(swatchColor)
+                                    .border(
+                                        width = if (isSelected) 2.2.dp else 1.dp,
+                                        color = if (isSelected) Color.White else Color.White.copy(alpha = 0.18f),
+                                        shape = CircleShape,
+                                    )
+                                    .clickable(enabled = !isBusy) {
+                                        if (swatch.isWarmWhite) {
+                                            onWarmWhiteClick(displayPct)
+                                        } else {
+                                            hueSlider = swatch.hue.toFloat()
+                                            satSlider = (swatch.saturation / 10f)
+                                            onColorCommit(
+                                                swatch.hue,
+                                                swatch.saturation,
+                                                swatch.label,
+                                                swatch.colorHex,
+                                            )
+                                        }
+                                    },
+                            )
+                        }
+                    }
+
+                    Surface(
+                        onClick = { hsvExpanded = !hsvExpanded },
+                        shape = RoundedCornerShape(999.dp),
+                        color = if (hsvExpanded) effectiveAccent.copy(alpha = 0.2f) else ObsidianSurfaceElevated,
+                        border = BorderStroke(
+                            1.dp,
+                            if (hsvExpanded) effectiveAccent else ObsidianHairline,
+                        ),
+                    ) {
+                        Text(
+                            text = if (hsvExpanded) "HSV ▴" else "HSV ▾",
+                            modifier = Modifier.padding(horizontal = 9.dp, vertical = 4.dp),
+                            fontSize = 10.sp,
+                            fontWeight = FontWeight.Bold,
+                            color = if (hsvExpanded) effectiveAccent else MaterialTheme.colorScheme.onSurfaceVariant,
+                            softWrap = false,
+                            maxLines = 1,
+                        )
+                    }
+                }
+
+                AnimatedVisibility(visible = hsvExpanded) {
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(top = 4.dp),
+                        verticalArrangement = Arrangement.spacedBy(6.dp),
+                    ) {
+                        HorizontalDivider(color = ObsidianHairline)
+
+                        // Hue Spectrum Bar + Slider
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                        ) {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                            ) {
+                                Box(
+                                    modifier = Modifier
+                                        .size(12.dp)
+                                        .clip(CircleShape)
+                                        .background(liveHsvColor)
+                                        .border(1.dp, Color.White.copy(alpha = 0.4f), CircleShape),
+                                )
+                                Text(
+                                    text = "Hue",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                )
+                            }
+                            Text(
+                                text = "$displayHue°",
+                                style = MaterialTheme.typography.labelSmall,
+                                fontWeight = FontWeight.Bold,
+                                color = liveHsvColor,
+                            )
+                        }
+                        Box(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .height(6.dp)
+                                .clip(RoundedCornerShape(3.dp))
+                                .background(
+                                    Brush.horizontalGradient(
+                                        colors = listOf(
+                                            Color(0xFFFF0000),
+                                            Color(0xFFFFFF00),
+                                            Color(0xFF00FF00),
+                                            Color(0xFF00FFFF),
+                                            Color(0xFF0000FF),
+                                            Color(0xFFFF00FF),
+                                            Color(0xFFFF0000),
+                                        )
+                                    )
+                                ),
+                        )
+                        Slider(
+                            value = hueSlider,
+                            onValueChange = { hueSlider = it },
+                            onValueChangeFinished = {
+                                val sat1000 = (displaySatPct * 10).coerceIn(0, 1000)
+                                val argb = liveHsvColor.toArgb().toLong() and 0xFFFFFFFFL
+                                onColorCommit(displayHue, sat1000, "Hue $displayHue°", argb)
+                            },
+                            valueRange = 0f..360f,
+                            enabled = !isBusy,
+                            modifier = Modifier.fillMaxWidth(),
+                            colors = SliderDefaults.colors(
+                                thumbColor = liveHsvColor,
+                                activeTrackColor = liveHsvColor,
+                                inactiveTrackColor = ObsidianSurfaceElevated,
+                            ),
+                        )
+
+                        // Saturation Slider
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                        ) {
+                            Text(
+                                text = "Saturation",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                            Text(
+                                text = "$displaySatPct%",
+                                style = MaterialTheme.typography.labelSmall,
+                                fontWeight = FontWeight.Bold,
+                                color = liveHsvColor,
+                            )
+                        }
+                        Slider(
+                            value = satSlider,
+                            onValueChange = { satSlider = it },
+                            onValueChangeFinished = {
+                                val sat1000 = (displaySatPct * 10).coerceIn(0, 1000)
+                                val argb = liveHsvColor.toArgb().toLong() and 0xFFFFFFFFL
+                                onColorCommit(displayHue, sat1000, "Hue $displayHue° ($displaySatPct%)", argb)
+                            },
+                            valueRange = 0f..100f,
+                            enabled = !isBusy,
+                            modifier = Modifier.fillMaxWidth(),
+                            colors = SliderDefaults.colors(
+                                thumbColor = liveHsvColor,
+                                activeTrackColor = liveHsvColor,
+                                inactiveTrackColor = ObsidianSurfaceElevated,
+                            ),
+                        )
+                    }
                 }
             }
         }

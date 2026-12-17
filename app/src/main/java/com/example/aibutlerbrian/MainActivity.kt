@@ -18,6 +18,8 @@ import androidx.compose.material3.Scaffold
 import androidx.compose.ui.Modifier
 import androidx.core.content.ContextCompat
 import com.example.aibutlerbrian.home.GoogleHomeController
+import com.example.aibutlerbrian.lepro.LeproPrefs
+import com.example.aibutlerbrian.tuya.TuyaPrefs
 import com.example.aibutlerbrian.ui.DashboardScreen
 import com.example.aibutlerbrian.ui.theme.AIButlerBrianTheme
 import com.example.aibutlerbrian.voice.BrianWakeWordService
@@ -33,6 +35,8 @@ class MainActivity : ComponentActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        TuyaPrefs.seedDefaultsIfEmpty(this)
+        LeproPrefs.seedDefaultsIfEmpty(this)
         GoogleHomeController.registerPermissionCaller(this)
         enableEdgeToEdge(
             statusBarStyle = SystemBarStyle.dark(AndroidColor.TRANSPARENT),

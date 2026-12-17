@@ -68,9 +68,23 @@ object LeproPrefs {
     private fun prefs(context: Context) =
         context.applicationContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
 
+    internal fun resolveWithFallback(stored: String?, buildConfigDefault: String): String =
+        stored?.trim()?.takeIf { it.isNotEmpty() } ?: buildConfigDefault.trim()
+
     fun loadLaunchPackageName(context: Context): String {
-        return prefs(context).getString(KEY_PACKAGE_NAME, null).orEmpty().trim()
-            .ifBlank { BuildConfig.LEPRO_PACKAGE_NAME.trim() }
+        return resolveWithFallback(
+            prefs(context).getString(KEY_PACKAGE_NAME, null),
+            BuildConfig.LEPRO_PACKAGE_NAME,
+        )
+    }
+
+    fun seedDefaultsIfEmpty(context: Context): String {
+        val sp = prefs(context)
+        val storedPkg = sp.getString(KEY_PACKAGE_NAME, null)?.trim().orEmpty()
+        if (storedPkg.isEmpty() && BuildConfig.LEPRO_PACKAGE_NAME.isNotBlank()) {
+            sp.edit().putString(KEY_PACKAGE_NAME, BuildConfig.LEPRO_PACKAGE_NAME.trim()).apply()
+        }
+        return loadLaunchPackageName(context)
     }
 
     fun saveLaunchPackageName(context: Context, packageName: String): String {

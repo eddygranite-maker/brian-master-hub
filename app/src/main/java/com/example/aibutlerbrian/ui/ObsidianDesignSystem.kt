@@ -17,6 +17,7 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.RowScope
+import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
@@ -24,6 +25,7 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
@@ -47,6 +49,7 @@ import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.example.aibutlerbrian.macros.CinemaPreset
+import com.example.aibutlerbrian.macros.DrumAndBassState
 import com.example.aibutlerbrian.ui.theme.AuraAmber
 import com.example.aibutlerbrian.ui.theme.AuraDocsBlue
 import com.example.aibutlerbrian.ui.theme.AuraHorrorRed
@@ -448,3 +451,158 @@ internal fun FlagshipVectorIcon(
 
 internal val ObsidianCardBorder = BorderStroke(1.dp, ObsidianHairline)
 internal val ObsidianCardColor = ObsidianSurface
+
+/**
+ * Prominent Obsidian & Ambient Aura "Drum & Bass" party quick-action card with
+ * animated rave border/pulse and a clear "Stop Party / Return to Normal" toggle.
+ */
+@Composable
+internal fun DrumAndBassPartyCard(
+    partyState: DrumAndBassState,
+    onStartParty: () -> Unit,
+    onStopParty: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val activeAccent by animateColorAsState(
+        targetValue = if (partyState.isActive) Color(partyState.currentColorHex) else Color(0xFFA855F7),
+        animationSpec = spring(
+            dampingRatio = Spring.DampingRatioMediumBouncy,
+            stiffness = Spring.StiffnessMediumLow,
+        ),
+        label = "dnbPartyAccent",
+    )
+    val cardBg by animateColorAsState(
+        targetValue = if (partyState.isActive) activeAccent.copy(alpha = 0.16f) else ObsidianSurface,
+        animationSpec = spring(dampingRatio = Spring.DampingRatioMediumBouncy),
+        label = "dnbPartyBg",
+    )
+
+    Surface(
+        onClick = {
+            if (!partyState.isBusy) {
+                if (partyState.isActive) onStopParty() else onStartParty()
+            }
+        },
+        modifier = modifier.fillMaxWidth(),
+        shape = RoundedCornerShape(20.dp),
+        color = cardBg,
+        border = BorderStroke(
+            width = if (partyState.isActive) 1.6.dp else 1.dp,
+            color = if (partyState.isActive) activeAccent else activeAccent.copy(alpha = 0.45f),
+        ),
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(14.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp),
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(12.dp),
+            ) {
+                Box(
+                    modifier = Modifier
+                        .size(44.dp)
+                        .clip(CircleShape)
+                        .background(activeAccent.copy(alpha = if (partyState.isActive) 0.28f else 0.16f)),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    if (partyState.isBusy) {
+                        CircularProgressIndicator(
+                            modifier = Modifier.size(18.dp),
+                            strokeWidth = 2.dp,
+                            color = activeAccent,
+                        )
+                    } else if (partyState.isActive) {
+                        AudioPulseIndicator(
+                            isActive = true,
+                            accentColor = activeAccent,
+                            liveLevel = 0.75f,
+                        )
+                    } else {
+                        Text(text = "🎧", fontSize = 20.sp)
+                    }
+                }
+
+                Column(
+                    modifier = Modifier.weight(1f),
+                    verticalArrangement = Arrangement.spacedBy(2.dp),
+                ) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        Text(
+                            text = if (partyState.isActive) "Drum & Bass • LIVE" else "Drum & Bass",
+                            style = MaterialTheme.typography.titleSmall,
+                            fontWeight = FontWeight.Bold,
+                            color = MaterialTheme.colorScheme.onSurface,
+                            softWrap = false,
+                            maxLines = 1,
+                        )
+                        if (partyState.isActive) {
+                            Box(
+                                modifier = Modifier
+                                    .size(8.dp)
+                                    .clip(CircleShape)
+                                    .background(activeAccent),
+                            )
+                        }
+                    }
+                    Text(
+                        text = if (partyState.isActive) {
+                            "Rave cycle: ${partyState.currentColorLabel} • Big Lamp Music / Bass Flash"
+                        } else {
+                            "175 BPM YouTube + Big Lamp Music Mode & Rave Cycle"
+                        },
+                        style = MaterialTheme.typography.bodySmall,
+                        color = if (partyState.isActive) activeAccent else MaterialTheme.colorScheme.onSurfaceVariant,
+                        maxLines = 2,
+                    )
+                }
+            }
+
+            Surface(
+                onClick = {
+                    if (!partyState.isBusy) {
+                        if (partyState.isActive) onStopParty() else onStartParty()
+                    }
+                },
+                modifier = Modifier.fillMaxWidth(),
+                shape = RoundedCornerShape(14.dp),
+                color = if (partyState.isActive) Color(0xFFE24C4B) else activeAccent,
+            ) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(vertical = 11.dp, horizontal = 14.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.Center,
+                ) {
+                    if (partyState.isBusy) {
+                        CircularProgressIndicator(
+                            modifier = Modifier.size(14.dp),
+                            strokeWidth = 2.dp,
+                            color = ObsidianBg,
+                        )
+                        Spacer(modifier = Modifier.width(8.dp))
+                    }
+                    Text(
+                        text = if (partyState.isActive) {
+                            "■ Stop Party / Return to Normal"
+                        } else {
+                            "▶ Launch Drum & Bass Party"
+                        },
+                        style = MaterialTheme.typography.labelLarge,
+                        fontWeight = FontWeight.Bold,
+                        color = if (partyState.isActive) Color.White else ObsidianBg,
+                        softWrap = false,
+                        maxLines = 1,
+                    )
+                }
+            }
+        }
+    }
+}

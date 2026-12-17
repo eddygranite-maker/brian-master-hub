@@ -345,6 +345,30 @@ data class TuyaDevice(
         get() = status.firstOrNull { it.code.equals("work_mode", ignoreCase = true) }
             ?.value?.toString()?.trim()?.takeIf { it.isNotEmpty() }
 
+    val supportedWorkModes: Set<String>
+        get() {
+            val fn = functions.firstOrNull { it.code.equals("work_mode", ignoreCase = true) }
+                ?: return emptySet()
+            return parseEnumRange(fn.values).map { it.lowercase(Locale.UK) }.toSet()
+        }
+
+    val supportsMusicMode: Boolean
+        get() = "music" in supportedWorkModes
+
+    val sceneCode: String?
+        get() {
+            if (usesInfraredApi) return null
+            val codes = (functions.map { it.code } + status.map { it.code }).toSet()
+            return when {
+                "scene_data_v2" in codes -> "scene_data_v2"
+                "scene_data" in codes -> "scene_data"
+                else -> null
+            }
+        }
+
+    val supportsSceneMode: Boolean
+        get() = "scene" in supportedWorkModes || sceneCode != null
+
     val tempCode: String?
         get() {
             if (usesInfraredApi) return null
@@ -403,6 +427,7 @@ data class TuyaDevice(
         get() {
             val code = colourCode ?: return null
             val raw = status.firstOrNull { it.code == code }?.value ?: return null
+            if (raw is TuyaHsvColor) return raw
             val obj = when (raw) {
                 is JSONObject -> raw
                 is String -> try {
@@ -491,6 +516,30 @@ data class TuyaDevice(
         return copy(status = updated)
     }
 
+    val effectiveBrightnessPercent: Int
+        get() {
+            val hsv = colourHsv
+            return if (workMode.equals("colour", ignoreCase = true) && hsv != null) {
+                ((hsv.v - 10) * 99.0 / 990.0 + 1.0).roundToInt().coerceIn(1, 100)
+            } else {
+                brightnessPercent
+            }
+        }
+
+    fun withUpdatedColourHsv(hue: Int, saturation: Int, brightnessPercent: Int): TuyaDevice {
+        val code = colourCode ?: return withUpdatedPowerState(true)
+        val clampedHue = hue.coerceIn(0, 360)
+        val clampedSat = saturation.coerceIn(0, 1000)
+        val clampedBright = brightnessPercent.coerceIn(1, 100)
+        val vRaw = (10 + ((clampedBright - 1) * 990.0 / 99.0)).roundToInt().coerceIn(10, 1000)
+        var updated = withUpdatedPowerState(true)
+            .withUpdatedStatus(code, TuyaHsvColor(h = clampedHue, s = clampedSat, v = vRaw))
+        if (hasWorkMode) {
+            updated = updated.withUpdatedStatus("work_mode", "colour")
+        }
+        return updated
+    }
+
     fun withUpdatedPowerState(turnOn: Boolean): TuyaDevice {
         val code = switchCode ?: "power"
         val value = if (usesInfraredApi) turnOn else powerCommandValue(code, turnOn)
@@ -549,19 +598,33 @@ data class TuyaDevice(
             "kt"                  // Air conditioner
         )
 
-        private fun resolveEnumPowerValue(valuesJson: String, turnOn: Boolean): String? {
-            if (valuesJson.isBlank()) return null
-            val range = try {
+        private val RANGE_ARRAY_REGEX = Regex(""""range"\s*:\s*\[([^\]]*)]""")
+        private val QUOTED_TOKEN_REGEX = Regex(""""([^"]+)"""")
+
+        private fun parseEnumRange(valuesJson: String): List<String> {
+            if (valuesJson.isBlank()) return emptyList()
+            val jsonRange = try {
                 JSONObject(valuesJson).optJSONArray("range")
-            } catch (_: Exception) {
+            } catch (_: Throwable) {
                 null
-            } ?: return null
-            val candidates = buildList {
-                for (i in 0 until range.length()) {
-                    val v = range.optString(i).trim()
-                    if (v.isNotEmpty()) add(v)
+            }
+            if (jsonRange != null) {
+                return buildList {
+                    for (i in 0 until jsonRange.length()) {
+                        val v = jsonRange.optString(i).trim()
+                        if (v.isNotEmpty()) add(v)
+                    }
                 }
             }
+            val match = RANGE_ARRAY_REGEX.find(valuesJson) ?: return emptyList()
+            return QUOTED_TOKEN_REGEX.findAll(match.groupValues[1])
+                .map { it.groupValues[1].trim() }
+                .filter { it.isNotEmpty() }
+                .toList()
+        }
+
+        private fun resolveEnumPowerValue(valuesJson: String, turnOn: Boolean): String? {
+            val candidates = parseEnumRange(valuesJson)
             if (candidates.isEmpty()) return null
             val preferredTargets = if (turnOn) {
                 listOf("on", "power_on", "turn_on", "open", "true", "1")
@@ -1261,6 +1324,105 @@ class TuyaCloudClient(
             deviceId = device.id,
             commands = commands
         )
+    }
+
+    /**
+     * Switches a Tuya light to Warm White (`work_mode = "white"`), setting warm colour temperature
+     * when supported and preserving/applying brightness.
+     */
+    suspend fun setDeviceWarmWhite(
+        credentials: TuyaCredentials,
+        device: TuyaDevice,
+        brightnessPercent: Int? = null,
+        turnOn: Boolean = true,
+    ): Boolean {
+        val commands = buildList {
+            val switchCode = device.switchCode
+            if (turnOn && !switchCode.isNullOrBlank()) {
+                add(TuyaCommand(code = switchCode, value = device.powerCommandValue(switchCode, true)))
+            }
+            if (device.hasWorkMode) {
+                add(TuyaCommand(code = "work_mode", value = "white"))
+            }
+            val tCode = device.tempCode
+            if (!tCode.isNullOrBlank()) {
+                add(TuyaCommand(code = tCode, value = device.percentToRawTemp(15)))
+            }
+            val bCode = device.brightnessCode
+            if (brightnessPercent != null && !bCode.isNullOrBlank()) {
+                add(TuyaCommand(code = bCode, value = device.percentToRawBrightness(brightnessPercent)))
+            }
+        }
+        if (commands.isEmpty()) return false
+        return sendDeviceCommands(credentials, device.id, commands)
+    }
+
+    /**
+     * Switches a Tuya light into Music Mode (`work_mode = "music"`).
+     */
+    suspend fun setDeviceMusicMode(
+        credentials: TuyaCredentials,
+        device: TuyaDevice,
+    ): Boolean {
+        val commands = buildList {
+            val switchCode = device.switchCode
+            if (!switchCode.isNullOrBlank()) {
+                add(TuyaCommand(code = switchCode, value = device.powerCommandValue(switchCode, true)))
+            }
+            add(TuyaCommand(code = "work_mode", value = "music"))
+        }
+        return sendDeviceCommands(credentials, device.id, commands)
+    }
+
+    /**
+     * Switches a Tuya light into a fast multi-colour rave scene (`work_mode = "scene"` + `scene_data_v2`),
+     * falling back to plain `work_mode = "scene"` if `scene_data_v2` is rejected.
+     */
+    suspend fun setDeviceRaveSceneMode(
+        credentials: TuyaCredentials,
+        device: TuyaDevice,
+    ): Boolean {
+        val switchCode = device.switchCode
+        if (device.sceneCode == "scene_data_v2") {
+            val units = JSONArray()
+            val raveHues = listOf(0, 120, 190, 285)
+            raveHues.forEach { hue ->
+                units.put(
+                    JSONObject()
+                        .put("unit_change_mode", "jump")
+                        .put("unit_switch_duration", 35)
+                        .put("unit_gradient_duration", 35)
+                        .put("h", hue)
+                        .put("s", 1000)
+                        .put("v", 1000)
+                        .put("bright", 0)
+                        .put("temperature", 0)
+                )
+            }
+            val scenePayload = JSONObject()
+                .put("scene_num", 5)
+                .put("scene_units", units)
+
+            val fullCommands = buildList {
+                if (!switchCode.isNullOrBlank()) {
+                    add(TuyaCommand(code = switchCode, value = device.powerCommandValue(switchCode, true)))
+                }
+                if (device.hasWorkMode) {
+                    add(TuyaCommand(code = "work_mode", value = "scene"))
+                }
+                add(TuyaCommand(code = "scene_data_v2", value = scenePayload))
+            }
+            val ok = runCatching { sendDeviceCommands(credentials, device.id, fullCommands) }.isSuccess
+            if (ok) return true
+        }
+
+        val simpleCommands = buildList {
+            if (!switchCode.isNullOrBlank()) {
+                add(TuyaCommand(code = switchCode, value = device.powerCommandValue(switchCode, true)))
+            }
+            add(TuyaCommand(code = "work_mode", value = "scene"))
+        }
+        return sendDeviceCommands(credentials, device.id, simpleCommands)
     }
 
     /**

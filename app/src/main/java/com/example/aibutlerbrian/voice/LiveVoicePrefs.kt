@@ -31,23 +31,31 @@ object LiveVoicePrefs {
     const val DEFAULT_VOICE = "Charon"
     val AVAILABLE_VOICES = listOf("Charon", "Fenrir", "Puck", "Kore", "Aoede")
 
+    internal fun resolveApiKey(
+        storedOverride: String?,
+        liveApiKeyDefault: String = BuildConfig.GEMINI_LIVE_API_KEY,
+        geminiApiKeyDefault: String = BuildConfig.GEMINI_API_KEY,
+    ): String {
+        return storedOverride?.trim()?.takeIf { it.isNotEmpty() }
+            ?: liveApiKeyDefault.trim().takeIf { it.isNotEmpty() }
+            ?: geminiApiKeyDefault.trim()
+    }
+
     fun load(context: Context): GeminiLiveConfig {
         val prefs = context.applicationContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
-        val savedOverride = prefs.getString(KEY_API_KEY, null).orEmpty().trim()
-        val builtInKey = BuildConfig.GEMINI_LIVE_API_KEY.trim()
-            .ifBlank { BuildConfig.GEMINI_API_KEY.trim() }
-        val resolvedKey = savedOverride.ifBlank { builtInKey }
+        val savedOverride = prefs.getString(KEY_API_KEY, null)?.trim().orEmpty()
+        val resolvedKey = resolveApiKey(savedOverride)
         val rawModel = BuildConfig.GEMINI_LIVE_MODEL.trim().ifBlank { DEFAULT_MODEL }
         val resolvedModel = if (rawModel.startsWith("models/")) rawModel else "models/$rawModel"
-        val savedVoice = prefs.getString(KEY_VOICE_NAME, null).orEmpty().trim()
-            .takeIf { it in AVAILABLE_VOICES }
+        val savedVoice = prefs.getString(KEY_VOICE_NAME, null)?.trim()
+            ?.takeIf { it in AVAILABLE_VOICES }
             ?: DEFAULT_VOICE
 
         return GeminiLiveConfig(
             apiKey = resolvedKey,
             model = resolvedModel,
             voiceName = savedVoice,
-            isUsingCustomKey = savedOverride.isNotBlank(),
+            isUsingCustomKey = savedOverride.isNotEmpty(),
         )
     }
 

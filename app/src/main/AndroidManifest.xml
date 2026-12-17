@@ -40,6 +40,7 @@
         <package android:name="jp.naver.line.android" />
         <package android:name="com.facebook.orca" />
         <package android:name="com.facebook.pages.app" />
+        <package android:name="com.google.android.youtube" />
         <package android:name="com.google.android.apps.youtube.music" />
         <package android:name="com.amazon.mp3" />
         <package android:name="com.spotify.music" />

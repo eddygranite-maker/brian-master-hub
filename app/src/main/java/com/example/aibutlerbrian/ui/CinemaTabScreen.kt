@@ -66,6 +66,7 @@ import com.example.aibutlerbrian.cinema.CinemaBangAccent
 import com.example.aibutlerbrian.cinema.CinemaBangPrefs
 import com.example.aibutlerbrian.cinema.CinemaBangService
 import com.example.aibutlerbrian.macros.CinemaPreset
+import com.example.aibutlerbrian.macros.DrumAndBassController
 import com.example.aibutlerbrian.macros.MacroPrefs
 import com.example.aibutlerbrian.tuya.TuyaLocalClient
 import com.example.aibutlerbrian.ui.theme.ChampagneGold
@@ -125,6 +126,7 @@ internal fun CinemaTabScreen(
     val demoState by BoardroomDemoStore.state.collectAsState()
     val livePreset by MacroPrefs.activePreset.collectAsState()
     val cinemaBangState by CinemaBangService.state.collectAsState()
+    val partyState by DrumAndBassController.state.collectAsState()
 
     val activePreset = if (demoState.enabled) demoState.activePreset else livePreset
     val bangRunning = if (demoState.enabled) demoState.cinemaBangActive else cinemaBangState.isRunning
@@ -638,6 +640,34 @@ internal fun CinemaTabScreen(
                         }
                     }
                 }
+            }
+
+            // 2b. Drum & Bass Party Mode (prefers TCL TV YouTube if paired, else phone YouTube)
+            item(key = "cinema_dnb_party_card") {
+                DrumAndBassPartyCard(
+                    partyState = partyState,
+                    onStartParty = {
+                        haptics.performHapticFeedback(HapticFeedbackType.LongPress)
+                        errorMessage = null
+                        scope.launch {
+                            statusMessage = DrumAndBassController.startParty(
+                                context = context,
+                                preferTv = targetOnTv,
+                                isDemoMode = demoState.enabled,
+                            )
+                        }
+                    },
+                    onStopParty = {
+                        haptics.performHapticFeedback(HapticFeedbackType.LongPress)
+                        errorMessage = null
+                        scope.launch {
+                            statusMessage = DrumAndBassController.stopParty(
+                                context = context,
+                                isDemoMode = demoState.enabled,
+                            )
+                        }
+                    },
+                )
             }
 
             // 3. UK Streaming App Quick-Launch Grid

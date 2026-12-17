@@ -39,16 +39,43 @@ object TuyaPrefs {
     private fun prefs(context: Context) =
         context.applicationContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
 
+    internal fun resolveWithFallback(stored: String?, buildConfigDefault: String): String =
+        stored?.trim()?.takeIf { it.isNotEmpty() } ?: buildConfigDefault.trim()
+
     fun loadCredentials(context: Context): TuyaCredentials {
         val sp = prefs(context)
         return TuyaCredentials(
-            accessId = sp.getString(KEY_ACCESS_ID, "").orEmpty().trim()
-                .ifBlank { BuildConfig.TUYA_ACCESS_ID.trim() },
-            accessSecret = sp.getString(KEY_ACCESS_SECRET, "").orEmpty().trim()
-                .ifBlank { BuildConfig.TUYA_ACCESS_SECRET.trim() },
-            userUid = sp.getString(KEY_USER_UID, "").orEmpty().trim()
-                .ifBlank { BuildConfig.TUYA_USER_UID.trim() },
+            accessId = resolveWithFallback(sp.getString(KEY_ACCESS_ID, null), BuildConfig.TUYA_ACCESS_ID),
+            accessSecret = resolveWithFallback(sp.getString(KEY_ACCESS_SECRET, null), BuildConfig.TUYA_ACCESS_SECRET),
+            userUid = resolveWithFallback(sp.getString(KEY_USER_UID, null), BuildConfig.TUYA_USER_UID),
         )
+    }
+
+    /**
+     * Persists non-blank BuildConfig defaults into SharedPreferences when missing or blank
+     * so Tuya credentials are immediately seeded on fresh install before System is opened.
+     */
+    fun seedDefaultsIfEmpty(context: Context): TuyaCredentials {
+        val sp = prefs(context)
+        val storedId = sp.getString(KEY_ACCESS_ID, null)?.trim().orEmpty()
+        val storedSecret = sp.getString(KEY_ACCESS_SECRET, null)?.trim().orEmpty()
+        val storedUid = sp.getString(KEY_USER_UID, null)?.trim().orEmpty()
+        val editor = sp.edit()
+        var dirty = false
+        if (storedId.isEmpty() && BuildConfig.TUYA_ACCESS_ID.isNotBlank()) {
+            editor.putString(KEY_ACCESS_ID, BuildConfig.TUYA_ACCESS_ID.trim())
+            dirty = true
+        }
+        if (storedSecret.isEmpty() && BuildConfig.TUYA_ACCESS_SECRET.isNotBlank()) {
+            editor.putString(KEY_ACCESS_SECRET, BuildConfig.TUYA_ACCESS_SECRET.trim())
+            dirty = true
+        }
+        if (storedUid.isEmpty() && BuildConfig.TUYA_USER_UID.isNotBlank()) {
+            editor.putString(KEY_USER_UID, BuildConfig.TUYA_USER_UID.trim())
+            dirty = true
+        }
+        if (dirty) editor.apply()
+        return loadCredentials(context)
     }
 
     fun saveCredentials(
