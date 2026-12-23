@@ -7,6 +7,8 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -57,13 +59,15 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import com.example.aibutlerbrian.cinema.CinemaBangConfigCard
 import com.example.aibutlerbrian.cinema.CinemaModeCard
 import com.example.aibutlerbrian.lepro.LeproCredentials
 import com.example.aibutlerbrian.lepro.LeproDevice
 import com.example.aibutlerbrian.lepro.LeproPrefs
 import com.example.aibutlerbrian.lighting.AutomationTargetScope
+import com.example.aibutlerbrian.lighting.BrothersPreset
+import com.example.aibutlerbrian.lighting.BrothersShadowState
 import com.example.aibutlerbrian.lighting.CapturedLightingSnapshot
+import com.example.aibutlerbrian.lighting.DynamicSpotlightSceneOption
 import com.example.aibutlerbrian.lighting.LightingAutomation
 import com.example.aibutlerbrian.lighting.LightingAutomationManager
 import com.example.aibutlerbrian.lighting.LightingSceneStore
@@ -126,6 +130,9 @@ internal fun LightingSetupScreen(
     val savedScenes by LightingSceneStore.scenes.collectAsState()
     val spotlightShadow by LightingSceneStore.spotlightShadowState.collectAsState()
     val spotlightMappings by LightingSceneStore.spotlightMappings.collectAsState()
+    val brothersShadow by LightingSceneStore.brothersShadowState.collectAsState()
+    val brothersMappings by LightingSceneStore.brothersMappings.collectAsState()
+    val syncedTuyaScenes by LightingSceneStore.syncedTuyaScenes.collectAsState()
 
     var tuyaCredentials by remember { mutableStateOf(TuyaPrefs.loadCredentials(context)) }
     var leproCredentials by remember { mutableStateOf(LeproPrefs.loadCredentials(context)) }
@@ -135,7 +142,10 @@ internal fun LightingSetupScreen(
     var roomFilterKey by rememberSaveable { mutableStateOf("all") }
     var tuyaBulbs by remember { mutableStateOf<List<TuyaDevice>>(emptyList()) }
     var leproBulbs by remember { mutableStateOf<List<LeproDevice>>(emptyList()) }
-    var discoveredTuyaScenes by remember { mutableStateOf<List<TuyaScene>>(emptyList()) }
+    val discoveredTuyaScenes = syncedTuyaScenes
+    val dynamicSpotlightColors = remember(discoveredTuyaScenes) {
+        LightingSceneStore.extractDynamicSpotlightColors(discoveredTuyaScenes)
+    }
 
     var isRefreshing by remember { mutableStateOf(false) }
     var isSyncingTuyaScenes by remember { mutableStateOf(false) }
@@ -143,12 +153,14 @@ internal fun LightingSetupScreen(
     var busyTuyaDeviceIds by remember { mutableStateOf<Set<String>>(emptySet()) }
     var busyLeproDeviceIds by remember { mutableStateOf<Set<String>>(emptySet()) }
     var busySpotlightPresetKey by remember { mutableStateOf<String?>(null) }
+    var busyBrothersPresetKey by remember { mutableStateOf<String?>(null) }
     var busySceneId by remember { mutableStateOf<String?>(null) }
 
     var pendingSnapshot by remember { mutableStateOf<CapturedLightingSnapshot?>(null) }
     var sceneNameInput by remember { mutableStateOf("") }
     var renamingScene by remember { mutableStateOf<SavedLightingScene?>(null) }
     var editingMappingPreset by remember { mutableStateOf<SpotlightPreset?>(null) }
+    var editingBrothersPreset by remember { mutableStateOf<BrothersPreset?>(null) }
     var tvGuideMapping by remember { mutableStateOf(loadTvGuideSceneMapping(context)) }
     var editingTvGuideMapping by remember { mutableStateOf(false) }
 
@@ -265,8 +277,9 @@ internal fun LightingSetupScreen(
                 }?.onFailure { errors.add(formatLeproError("Lepro+", it)) }
 
                 scenesResult?.onSuccess { scenes ->
-                    discoveredTuyaScenes = scenes
+                    LightingSceneStore.updateSyncedTuyaScenes(context, scenes)
                     LightingSceneStore.autoMatchSpotlightScenes(context, scenes, overwriteExisting = false)
+                    LightingSceneStore.autoMatchBrothersScenes(context, scenes, overwriteExisting = false)
                     TvRemoteManager.autoMatchTvGuideScene(context, scenes, overwriteExisting = false)
                     tvGuideMapping = loadTvGuideSceneMapping(context)
                 }
@@ -296,8 +309,13 @@ internal fun LightingSetupScreen(
             inlineError = null
             try {
                 val scenes = sharedTuyaClient.getUserScenes(tuyaCredentials)
-                discoveredTuyaScenes = scenes
+                LightingSceneStore.updateSyncedTuyaScenes(context, scenes)
                 val matched = LightingSceneStore.autoMatchSpotlightScenes(
+                    context = context,
+                    discoveredScenes = scenes,
+                    overwriteExisting = overwriteExisting,
+                )
+                val matchedBrothers = LightingSceneStore.autoMatchBrothersScenes(
                     context = context,
                     discoveredScenes = scenes,
                     overwriteExisting = overwriteExisting,
@@ -313,7 +331,7 @@ internal fun LightingSetupScreen(
                 } else {
                     ""
                 }
-                statusBanner = "Synced ${scenes.size} Tuya Tap-to-Run scenes ($matched spotlight preset(s) auto-mapped$tvGuideSuffix)."
+                statusBanner = "Synced ${scenes.size} Tuya Tap-to-Run scenes ($matched spot, $matchedBrothers Brothers auto-mapped$tvGuideSuffix)."
             } catch (e: Exception) {
                 inlineError = formatTuyaError("Sync Tuya Scenes", e)
             } finally {
@@ -344,6 +362,48 @@ internal fun LightingSetupScreen(
                 }
             } finally {
                 busySpotlightPresetKey = null
+            }
+        }
+    }
+
+    fun triggerDynamicSpotlightScene(option: DynamicSpotlightSceneOption) {
+        if (busySpotlightPresetKey != null) return
+        scope.launch {
+            busySpotlightPresetKey = option.tuyaSceneId
+            inlineError = null
+            statusBanner = null
+            try {
+                val res = LightingSceneStore.triggerDynamicSpotlightScene(context, option)
+                res.onSuccess { msg -> statusBanner = msg }
+                    .onFailure { err -> inlineError = err.message ?: "Could not trigger spotlight scene." }
+            } finally {
+                busySpotlightPresetKey = null
+            }
+        }
+    }
+
+    fun triggerBrothersPreset(preset: BrothersPreset) {
+        if (busyBrothersPresetKey != null) return
+        scope.launch {
+            busyBrothersPresetKey = preset.key
+            inlineError = null
+            statusBanner = null
+            try {
+                val res = LightingSceneStore.triggerBrothersPreset(
+                    context = context,
+                    preset = preset,
+                    preloadedScenes = discoveredTuyaScenes,
+                )
+                res.onSuccess { msg ->
+                    statusBanner = msg
+                }.onFailure { err ->
+                    inlineError = err.message ?: "Could not trigger Brothers Tap-to-Run scene."
+                    if (brothersMappings[preset.key]?.isMapped != true) {
+                        editingBrothersPreset = preset
+                    }
+                }
+            } finally {
+                busyBrothersPresetKey = null
             }
         }
     }
@@ -745,19 +805,33 @@ internal fun LightingSetupScreen(
             contentPadding = PaddingValues(bottom = 28.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp),
         ) {
-            // 1. Tuya IR Spotlight Controls (Tap-to-Run Scenes, Shadow State & Collapsible Scene ID Mapping)
+            // 1. Tuya IR Spotlight Controls (Power ON/OFF, Dynamic Synced Colour Pills & Collapsible Scene ID Mapping)
             item(key = "spotlight_shadow_card") {
                 SpotlightShadowControlCard(
                     shadowState = spotlightShadow,
                     mappings = spotlightMappings,
+                    dynamicColors = dynamicSpotlightColors,
                     tvGuideMapping = tvGuideMapping,
                     discoveredSceneCount = discoveredTuyaScenes.size,
                     isSyncingScenes = isSyncingTuyaScenes,
                     busyPresetKey = busySpotlightPresetKey,
                     onPressPreset = ::triggerSpotlightPreset,
+                    onPressDynamicColor = ::triggerDynamicSpotlightScene,
                     onSyncScenes = { syncTuyaTapToRunScenes(overwriteExisting = false) },
                     onEditPreset = { editingMappingPreset = it },
                     onEditTvGuide = { editingTvGuideMapping = true },
+                )
+            }
+
+            // 1b. Brothers Card (Power ON/OFF + Day / Night / Colour+ + Collapsible Scene ID Mapping)
+            item(key = "brothers_shadow_card") {
+                BrothersSetupControlCard(
+                    shadowState = brothersShadow,
+                    mappings = brothersMappings,
+                    discoveredSceneCount = discoveredTuyaScenes.size,
+                    busyPresetKey = busyBrothersPresetKey,
+                    onPressPreset = ::triggerBrothersPreset,
+                    onEditPreset = { editingBrothersPreset = it },
                 )
             }
 
@@ -906,7 +980,7 @@ internal fun LightingSetupScreen(
                 }
             }
 
-            // 5. Lighting Config & Automations (Cinema Mode, Cinema Bang, Smart Triggers, Schedules, Cloud Creds)
+            // 5. Lighting Config & Automations (Cinema Mode, Smart Triggers, Schedules, Cloud Creds)
             item(key = "config_area_header") {
                 Spacer(modifier = Modifier.height(6.dp))
                 Text(
@@ -924,12 +998,6 @@ internal fun LightingSetupScreen(
                         cinemaMacroConfig = MacroPrefs.saveCinemaConfig(context, updated)
                         statusBanner = "Saved Cinema Mode macro settings."
                     },
-                )
-            }
-
-            item(key = "setup_cinema_bang_card") {
-                CinemaBangConfigCard(
-                    onStatusMessage = { msg -> statusBanner = msg },
                 )
             }
 
@@ -1150,6 +1218,31 @@ internal fun LightingSetupScreen(
         )
     }
 
+    editingBrothersPreset?.let { preset ->
+        val currentMapping = brothersMappings[preset.key]
+        TuyaSceneMappingEditorDialog(
+            title = "Map Brothers ${preset.label}",
+            namePlaceholder = preset.sceneHint,
+            initialHomeId = currentMapping?.tuyaHomeId.orEmpty(),
+            initialSceneId = currentMapping?.tuyaSceneId.orEmpty(),
+            initialSceneName = currentMapping?.tuyaSceneName.orEmpty(),
+            isCurrentlyMapped = currentMapping?.isMapped == true,
+            discoveredScenes = discoveredTuyaScenes,
+            isSyncingScenes = isSyncingTuyaScenes,
+            onSyncScenes = { syncTuyaTapToRunScenes(overwriteExisting = false) },
+            onDismiss = { editingBrothersPreset = null },
+            onSave = { homeId, sceneId, sceneName ->
+                LightingSceneStore.saveBrothersMapping(context, preset, homeId, sceneId, sceneName)
+                statusBanner = if (sceneId.isBlank()) {
+                    "Cleared Tuya Scene mapping for Brothers ${preset.label}."
+                } else {
+                    "Mapped Brothers ${preset.label} → ${sceneName.ifBlank { sceneId }}."
+                }
+                editingBrothersPreset = null
+            },
+        )
+    }
+
     if (editingTvGuideMapping) {
         TuyaSceneMappingEditorDialog(
             title = "Map TV Guide (Remote & Voice)",
@@ -1233,24 +1326,26 @@ internal fun LightingSetupScreen(
     }
 }
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun SpotlightShadowControlCard(
     shadowState: SpotlightShadowState,
     mappings: Map<String, SpotlightSceneMapping>,
+    dynamicColors: List<DynamicSpotlightSceneOption>,
     tvGuideMapping: TvGuideSceneMapping,
     discoveredSceneCount: Int,
     isSyncingScenes: Boolean,
     busyPresetKey: String?,
     onPressPreset: (SpotlightPreset) -> Unit,
+    onPressDynamicColor: (DynamicSpotlightSceneOption) -> Unit,
     onSyncScenes: () -> Unit,
     onEditPreset: (SpotlightPreset) -> Unit,
     onEditTvGuide: () -> Unit,
 ) {
     var showInlineMapping by rememberSaveable { mutableStateOf(false) }
     val mappedCount = SpotlightPreset.entries.count { mappings[it.key]?.isMapped == true }
-    val activeSwatchColor = SpotlightPreset.fromKey(shadowState.activeColorKey)
-        ?.let { Color(it.swatchHex) }
-        ?: BulbOnGold
+    val activeSwatchColor = Color(LightingSceneStore.swatchHexForShadowState(shadowState))
+    val isFadeShadow = shadowState.activeColorKey == SpotlightPreset.FADE.key
 
     Card(
         modifier = Modifier.fillMaxWidth(),
@@ -1292,31 +1387,80 @@ private fun SpotlightShadowControlCard(
                     modifier = Modifier
                         .size(16.dp)
                         .clip(CircleShape)
-                        .background(activeSwatchColor),
+                        .then(
+                            if (isFadeShadow) Modifier.background(RainbowFadeBrush)
+                            else Modifier.background(activeSwatchColor)
+                        ),
                 )
             }
 
-            // Discrete colour buttons (Red, Blue, Green, Warm White, Off) via Tuya Tap-to-Run Scenes
-            val rows = listOf(
-                listOf(SpotlightPreset.RED, SpotlightPreset.BLUE, SpotlightPreset.GREEN),
-                listOf(SpotlightPreset.WARM_WHITE, SpotlightPreset.OFF),
-            )
-            rows.forEach { rowPresets ->
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                ) {
-                    rowPresets.forEach { preset ->
-                        val isSelected = shadowState.activeColorKey == preset.key
-                        val isBusy = busyPresetKey == preset.key
-                        val isMapped = mappings[preset.key]?.isMapped == true
-                        val swatchColor = Color(preset.swatchHex)
+            // Prominent full-width Power ON (spots on) / Power OFF (spots off) row
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                listOf(SpotlightPreset.ON, SpotlightPreset.OFF).forEach { preset ->
+                    val isOnBtn = preset == SpotlightPreset.ON
+                    val isSelected = if (isOnBtn) shadowState.isOn else !shadowState.isOn
+                    val isBusy = busyPresetKey == preset.key
+                    val accent = if (isOnBtn) BulbOnGold else Color(0xFFE24C4B)
+                    Surface(
+                        modifier = Modifier
+                            .weight(1f)
+                            .clip(RoundedCornerShape(12.dp))
+                            .clickable(enabled = busyPresetKey == null) { onPressPreset(preset) },
+                        shape = RoundedCornerShape(12.dp),
+                        color = if (isSelected) accent.copy(alpha = 0.24f) else MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.35f),
+                        border = BorderStroke(
+                            width = if (isSelected) 1.5.dp else 1.dp,
+                            color = if (isSelected) accent else MaterialTheme.colorScheme.outlineVariant,
+                        ),
+                    ) {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 10.dp, vertical = 11.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.Center,
+                        ) {
+                            if (isBusy) {
+                                CircularProgressIndicator(
+                                    modifier = Modifier.size(14.dp),
+                                    strokeWidth = 2.dp,
+                                    color = accent,
+                                )
+                            } else {
+                                Text(
+                                    text = if (isOnBtn) "⏻ Power ON" else "☾ Power OFF",
+                                    style = MaterialTheme.typography.labelLarge,
+                                    fontWeight = FontWeight.Bold,
+                                    color = if (isSelected) accent else MaterialTheme.colorScheme.onSurface,
+                                    softWrap = false,
+                                    maxLines = 1,
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+
+            // Wrapping FlowRow of all dynamically detected `spots <colour>` synced Tuya scenes (no truncation)
+            FlowRow(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                if (dynamicColors.isNotEmpty()) {
+                    dynamicColors.forEach { option ->
+                        val isSelected = shadowState.tuyaSceneId == option.tuyaSceneId ||
+                            (shadowState.activeColorKey == option.colorKey && shadowState.activeColorLabel.equals(option.label, ignoreCase = true))
+                        val isBusy = busyPresetKey == option.tuyaSceneId
+                        val swatchColor = Color(option.swatchHex)
                         Surface(
                             modifier = Modifier
-                                .weight(1f)
-                                .clip(RoundedCornerShape(12.dp))
-                                .clickable(enabled = busyPresetKey == null) { onPressPreset(preset) },
-                            shape = RoundedCornerShape(12.dp),
+                                .clip(RoundedCornerShape(999.dp))
+                                .clickable(enabled = busyPresetKey == null) { onPressDynamicColor(option) },
+                            shape = RoundedCornerShape(999.dp),
                             color = if (isSelected) {
                                 swatchColor.copy(alpha = 0.24f)
                             } else {
@@ -1328,16 +1472,22 @@ private fun SpotlightShadowControlCard(
                             ),
                         ) {
                             Row(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .padding(horizontal = 10.dp, vertical = 10.dp),
+                                modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
                                 verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.Center,
+                                horizontalArrangement = Arrangement.spacedBy(7.dp),
                             ) {
                                 if (isBusy) {
                                     CircularProgressIndicator(
-                                        modifier = Modifier.size(14.dp),
+                                        modifier = Modifier.size(12.dp),
                                         strokeWidth = 2.dp,
+                                        color = swatchColor,
+                                    )
+                                } else if (option.isRainbowEffect) {
+                                    Box(
+                                        modifier = Modifier
+                                            .size(11.dp)
+                                            .clip(CircleShape)
+                                            .background(RainbowFadeBrush),
                                     )
                                 } else {
                                     Box(
@@ -1347,13 +1497,69 @@ private fun SpotlightShadowControlCard(
                                             .background(swatchColor),
                                     )
                                 }
-                                Spacer(modifier = Modifier.width(6.dp))
+                                Text(
+                                    text = option.label,
+                                    style = MaterialTheme.typography.labelMedium,
+                                    fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Medium,
+                                    softWrap = false,
+                                    maxLines = 1,
+                                )
+                            }
+                        }
+                    }
+                } else {
+                    SpotlightPreset.COLOR_PRESETS.forEach { preset ->
+                        val isSelected = shadowState.activeColorKey == preset.key
+                        val isBusy = busyPresetKey == preset.key
+                        val isMapped = mappings[preset.key]?.isMapped == true
+                        val swatchColor = Color(preset.swatchHex)
+                        Surface(
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(999.dp))
+                                .clickable(enabled = busyPresetKey == null) { onPressPreset(preset) },
+                            shape = RoundedCornerShape(999.dp),
+                            color = if (isSelected) {
+                                swatchColor.copy(alpha = 0.24f)
+                            } else {
+                                MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.35f)
+                            },
+                            border = BorderStroke(
+                                width = if (isSelected) 1.5.dp else 1.dp,
+                                color = if (isSelected) swatchColor else MaterialTheme.colorScheme.outlineVariant,
+                            ),
+                        ) {
+                            Row(
+                                modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(7.dp),
+                            ) {
+                                if (isBusy) {
+                                    CircularProgressIndicator(
+                                        modifier = Modifier.size(12.dp),
+                                        strokeWidth = 2.dp,
+                                        color = swatchColor,
+                                    )
+                                } else if (preset.isRainbowEffect) {
+                                    Box(
+                                        modifier = Modifier
+                                            .size(11.dp)
+                                            .clip(CircleShape)
+                                            .background(RainbowFadeBrush),
+                                    )
+                                } else {
+                                    Box(
+                                        modifier = Modifier
+                                            .size(10.dp)
+                                            .clip(CircleShape)
+                                            .background(swatchColor),
+                                    )
+                                }
                                 Text(
                                     text = if (isMapped) "${preset.label} ✓" else preset.label,
                                     style = MaterialTheme.typography.labelMedium,
                                     fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Medium,
+                                    softWrap = false,
                                     maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis,
                                 )
                             }
                         }
@@ -1399,7 +1605,7 @@ private fun SpotlightShadowControlCard(
                     contentPadding = PaddingValues(horizontal = 8.dp, vertical = 6.dp),
                 ) {
                     Text(
-                        text = if (showInlineMapping) "Hide Map" else "Map ($mappedCount/5)",
+                        text = if (showInlineMapping) "Hide Map" else "Map ($mappedCount/${SpotlightPreset.entries.size})",
                         fontSize = 11.sp,
                         fontWeight = FontWeight.SemiBold,
                     )
@@ -1511,6 +1717,234 @@ private fun SpotlightShadowControlCard(
                             color = MaterialTheme.colorScheme.primary,
                             fontWeight = FontWeight.SemiBold,
                         )
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun BrothersSetupControlCard(
+    shadowState: BrothersShadowState,
+    mappings: Map<String, SpotlightSceneMapping>,
+    discoveredSceneCount: Int,
+    busyPresetKey: String?,
+    onPressPreset: (BrothersPreset) -> Unit,
+    onEditPreset: (BrothersPreset) -> Unit,
+) {
+    var showInlineMapping by rememberSaveable { mutableStateOf(false) }
+    val mappedCount = BrothersPreset.entries.count { mappings[it.key]?.isMapped == true }
+    val activeSwatchColor = BrothersPreset.fromKey(shadowState.activeKey)
+        ?.let { Color(it.swatchHex) }
+        ?: BulbOnGold
+
+    Card(
+        modifier = Modifier.fillMaxWidth(),
+        shape = RoundedCornerShape(18.dp),
+        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+        border = BorderStroke(1.2.dp, activeSwatchColor.copy(alpha = 0.65f)),
+    ) {
+        Column(
+            modifier = Modifier.padding(14.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp),
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween,
+            ) {
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                        text = "Brothers",
+                        style = MaterialTheme.typography.titleMedium,
+                        fontWeight = FontWeight.Bold,
+                    )
+                    Text(
+                        text = buildString {
+                            append("Shadow State: ${shadowState.activeLabel}")
+                            if (shadowState.tuyaSceneName.isNotBlank()) {
+                                append(" (${shadowState.tuyaSceneName})")
+                            }
+                        },
+                        style = MaterialTheme.typography.bodySmall,
+                        color = activeSwatchColor,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
+                TextButton(
+                    onClick = { showInlineMapping = !showInlineMapping },
+                    contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp),
+                ) {
+                    Text(
+                        text = if (showInlineMapping) "Hide Map" else "Map ($mappedCount/${BrothersPreset.entries.size})",
+                        fontSize = 11.sp,
+                        fontWeight = FontWeight.SemiBold,
+                    )
+                }
+            }
+
+            // Prominent full-width Power ON / Power OFF row matching Spotlights
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                listOf(BrothersPreset.ON, BrothersPreset.OFF).forEach { preset ->
+                    val isOnBtn = preset == BrothersPreset.ON
+                    val isSelected = if (isOnBtn) shadowState.isOn else !shadowState.isOn
+                    val isBusy = busyPresetKey == preset.key
+                    val accent = if (isOnBtn) BulbOnGold else Color(0xFFE24C4B)
+                    Surface(
+                        modifier = Modifier
+                            .weight(1f)
+                            .clip(RoundedCornerShape(12.dp))
+                            .clickable(enabled = busyPresetKey == null) { onPressPreset(preset) },
+                        shape = RoundedCornerShape(12.dp),
+                        color = if (isSelected) accent.copy(alpha = 0.24f) else MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.35f),
+                        border = BorderStroke(
+                            width = if (isSelected) 1.5.dp else 1.dp,
+                            color = if (isSelected) accent else MaterialTheme.colorScheme.outlineVariant,
+                        ),
+                    ) {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 10.dp, vertical = 11.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.Center,
+                        ) {
+                            if (isBusy) {
+                                CircularProgressIndicator(
+                                    modifier = Modifier.size(14.dp),
+                                    strokeWidth = 2.dp,
+                                    color = accent,
+                                )
+                            } else {
+                                Text(
+                                    text = if (isOnBtn) "⏻ Power ON" else "☾ Power OFF",
+                                    style = MaterialTheme.typography.labelLarge,
+                                    fontWeight = FontWeight.Bold,
+                                    color = if (isSelected) accent else MaterialTheme.colorScheme.onSurface,
+                                    softWrap = false,
+                                    maxLines = 1,
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+
+            // Secondary row: Day | Night | Colour+
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                BrothersPreset.MODE_PRESETS.forEach { preset ->
+                    val isSelected = shadowState.activeKey == preset.key
+                    val isBusy = busyPresetKey == preset.key
+                    val swatchColor = Color(preset.swatchHex)
+                    Surface(
+                        modifier = Modifier
+                            .weight(1f)
+                            .clip(RoundedCornerShape(12.dp))
+                            .clickable(enabled = busyPresetKey == null) { onPressPreset(preset) },
+                        shape = RoundedCornerShape(12.dp),
+                        color = if (isSelected) swatchColor.copy(alpha = 0.24f) else MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.35f),
+                        border = BorderStroke(
+                            width = if (isSelected) 1.5.dp else 1.dp,
+                            color = if (isSelected) swatchColor else MaterialTheme.colorScheme.outlineVariant,
+                        ),
+                    ) {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 8.dp, vertical = 10.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.Center,
+                        ) {
+                            if (isBusy) {
+                                CircularProgressIndicator(
+                                    modifier = Modifier.size(12.dp),
+                                    strokeWidth = 2.dp,
+                                    color = swatchColor,
+                                )
+                            } else {
+                                Box(
+                                    modifier = Modifier
+                                        .size(9.dp)
+                                        .clip(CircleShape)
+                                        .background(swatchColor),
+                                )
+                                Spacer(modifier = Modifier.width(6.dp))
+                                Text(
+                                    text = preset.label,
+                                    style = MaterialTheme.typography.labelMedium,
+                                    fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Medium,
+                                    softWrap = false,
+                                    maxLines = 1,
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+
+            AnimatedVisibility(visible = showInlineMapping) {
+                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+                    Text(
+                        text = if (discoveredSceneCount > 0) {
+                            "$discoveredSceneCount Tuya Tap-to-Run scenes loaded • Tap a row to assign"
+                        } else {
+                            "Assign Tuya Tap-to-Run Scene IDs for Brothers"
+                        },
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                    BrothersPreset.entries.forEach { preset ->
+                        val mapping = mappings[preset.key]
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clip(RoundedCornerShape(10.dp))
+                                .clickable { onEditPreset(preset) }
+                                .padding(horizontal = 6.dp, vertical = 6.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(10.dp),
+                        ) {
+                            Box(
+                                modifier = Modifier
+                                    .size(12.dp)
+                                    .clip(CircleShape)
+                                    .background(Color(preset.swatchHex)),
+                            )
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    text = "Brothers ${preset.label}",
+                                    style = MaterialTheme.typography.bodyMedium,
+                                    fontWeight = FontWeight.SemiBold,
+                                )
+                                Text(
+                                    text = if (mapping != null && mapping.isMapped) {
+                                        val label = mapping.tuyaSceneName.ifBlank { mapping.tuyaSceneId }
+                                        "$label (${mapping.tuyaSceneId.take(12)})"
+                                    } else {
+                                        "Not mapped — ${preset.sceneHint}"
+                                    },
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = if (mapping?.isMapped == true) BulbOnGold else MaterialTheme.colorScheme.onSurfaceVariant,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                            }
+                            Text(
+                                text = "Edit ›",
+                                style = MaterialTheme.typography.labelMedium,
+                                color = MaterialTheme.colorScheme.primary,
+                                fontWeight = FontWeight.SemiBold,
+                            )
+                        }
                     }
                 }
             }

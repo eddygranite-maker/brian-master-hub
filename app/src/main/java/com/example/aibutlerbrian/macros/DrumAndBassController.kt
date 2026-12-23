@@ -1,16 +1,12 @@
 package com.example.aibutlerbrian.macros
 
-import android.Manifest
 import android.app.SearchManager
 import android.content.ActivityNotFoundException
 import android.content.Context
 import android.content.Intent
-import android.content.pm.PackageManager
 import android.net.Uri
 import android.util.Log
-import androidx.core.content.ContextCompat
-import com.example.aibutlerbrian.cinema.CinemaBangPrefs
-import com.example.aibutlerbrian.cinema.CinemaBangService
+import com.example.aibutlerbrian.androidtv.FireTvAdbClient
 import com.example.aibutlerbrian.lepro.LeproCloudClient
 import com.example.aibutlerbrian.lepro.LeproDevice
 import com.example.aibutlerbrian.lepro.LeproPrefs
@@ -20,6 +16,7 @@ import com.example.aibutlerbrian.tuya.TuyaCloudClient
 import com.example.aibutlerbrian.tuya.TuyaDevice
 import com.example.aibutlerbrian.tuya.TuyaPrefs
 import com.example.aibutlerbrian.tuya.TuyaScene
+import com.example.aibutlerbrian.tv.TvRoom
 import com.example.aibutlerbrian.ui.BoardroomDemoStore
 import com.example.aibutlerbrian.ui.TvRemoteManager
 import kotlinx.coroutines.CancellationException
@@ -53,19 +50,17 @@ data class DrumAndBassState(
     val currentColorLabel: String = "Ultraviolet",
     val currentColorHex: Long = 0xFFA855F7L,
     val cycleStep: Int = 0,
-    val startedCinemaBang: Boolean = false,
     val statusSummary: String = "175 BPM YouTube + Music/Rave Lights",
 )
 
 /**
  * Coordinates the "Drum & Bass" party mode:
- * - Launches YouTube search for `"drum and bass mix 175 bpm"` (or TCL TV YouTube if active,
+ * - Launches YouTube search for `"drum and bass mix 175 bpm"` (or active TV YouTube if enabled,
  *   with browser fallback to `https://www.youtube.com/results?search_query=drum+and+bass+mix`).
  * - Switches Big Lamp (and any bulb supporting `music` in `work_mode`) into Tuya Music Mode.
- * - Falls back to Tuya fast multi-colour `scene` mode, local LAN Cinema Bang bass flashing,
- *   and a cleanly cancellable rave colour-cycle loop across Spots, Brothers, and RGB bulbs.
- * - Provides [stopParty] to cancel the loop, stop Cinema Bang (if started by party mode),
- *   and return lights to calm Warm White Lounge state.
+ * - Falls back to Tuya fast multi-colour `scene` mode and a cleanly cancellable rave colour-cycle
+ *   loop across RGB bulbs, Spots, and Brothers.
+ * - Provides [stopParty] to cancel the loop cleanly and return lights to calm Warm White Lounge state.
  */
 object DrumAndBassController {
     private const val TAG = "BrianDrumAndBass"
@@ -107,25 +102,34 @@ object DrumAndBassController {
 
     /**
      * Launches YouTube with Drum & Bass mix search:
-     * - If [preferTv] is true and the TCL/Android TV is paired, launches YouTube search URL on TV first.
+     * - If [preferTv] is true and [tvRoom] is [TvRoom.BEDROOM], launches on Bedroom Fire TV over ADB.
+     * - If [preferTv] is true and [tvRoom] is [TvRoom.LIVING_ROOM] and TCL TV is paired, launches on TCL TV.
      * - Otherwise opens the YouTube Android app via [Intent.ACTION_SEARCH] (`com.google.android.youtube`),
      *   falling back to the web search URL if YouTube is unavailable.
      */
     suspend fun launchDrumAndBassYouTube(
         context: Context,
         preferTv: Boolean = false,
+        tvRoom: TvRoom = TvRoom.LIVING_ROOM,
     ): String {
         if (preferTv) {
-            val remote = TvRemoteManager.activeRemoteOrDefault(context)
-            if (remote?.isPaired == true) {
-                val tvOutcome = TvRemoteManager.launchOnTv(
-                    context = context,
-                    uri = DNB_FALLBACK_URL,
-                    appLabel = "YouTube (Drum & Bass)",
-                    ensureAwake = true,
-                )
-                if (tvOutcome.isSuccess) {
-                    return "YouTube Drum & Bass on TV"
+            if (tvRoom == TvRoom.BEDROOM) {
+                val fireOutcome = FireTvAdbClient.launchYouTubeSearch(context, DNB_FALLBACK_URL)
+                if (fireOutcome.isSuccess) {
+                    return "YouTube Drum & Bass on Bedroom Fire TV"
+                }
+            } else {
+                val remote = TvRemoteManager.activeRemoteOrDefault(context)
+                if (remote?.isPaired == true) {
+                    val tvOutcome = TvRemoteManager.launchOnTv(
+                        context = context,
+                        uri = DNB_FALLBACK_URL,
+                        appLabel = "YouTube (Drum & Bass)",
+                        ensureAwake = true,
+                    )
+                    if (tvOutcome.isSuccess) {
+                        return "YouTube Drum & Bass on TV"
+                    }
                 }
             }
         }
@@ -155,6 +159,7 @@ object DrumAndBassController {
     suspend fun startParty(
         context: Context,
         preferTv: Boolean = false,
+        tvRoom: TvRoom = TvRoom.LIVING_ROOM,
         isDemoMode: Boolean = false,
     ): String {
         val appContext = context.applicationContext
@@ -176,7 +181,6 @@ object DrumAndBassController {
                 currentColorLabel = initialFrame.label,
                 currentColorHex = initialFrame.colorHex,
                 cycleStep = 1,
-                startedCinemaBang = true,
                 statusSummary = summary,
             )
             raveLoopJob = controllerScope.launch {
@@ -208,7 +212,7 @@ object DrumAndBassController {
         val steps = mutableListOf<String>()
 
         // 1. Launch YouTube Drum & Bass mix
-        val ytStatus = launchDrumAndBassYouTube(context, preferTv = preferTv)
+        val ytStatus = launchDrumAndBassYouTube(context, preferTv = preferTv, tvRoom = tvRoom)
         steps.add(ytStatus)
 
         // 2. Discover bulbs & scenes, put Big Lamp / music-capable bulbs into Music Mode with Scene/Cycle fallbacks
@@ -316,21 +320,7 @@ object DrumAndBassController {
             steps.add("Rave Scene: ${sceneSucceeded.joinToString()}")
         }
 
-        // 3. Arm local LAN Cinema Bang bass-impact flashing if configured and mic granted
-        var startedBangHere = false
-        val bangConfig = CinemaBangPrefs.loadConfig(appContext)
-        val hasMic = ContextCompat.checkSelfPermission(
-            appContext,
-            Manifest.permission.RECORD_AUDIO,
-        ) == PackageManager.PERMISSION_GRANTED
-        if (bangConfig.hasLanTarget && hasMic && !CinemaBangService.state.value.isRunning) {
-            if (CinemaBangService.start(appContext)) {
-                startedBangHere = true
-                steps.add("Cinema Bang live")
-            }
-        }
-
-        // 4. Start rapid rave colour-cycle loop on Spots, Brothers scenes, Lepro & fallback Tuya bulbs
+        // 3. Start rapid rave colour-cycle loop on Spots, Brothers scenes, Lepro & fallback Tuya bulbs
         val shouldRunCycle = cycleTuyaBulbs.isNotEmpty() ||
             cycleLeproBulbs.isNotEmpty() ||
             tuyaCreds.isConfigured
@@ -424,22 +414,20 @@ object DrumAndBassController {
             currentColorLabel = RAVE_FRAMES.first().label,
             currentColorHex = RAVE_FRAMES.first().colorHex,
             cycleStep = 0,
-            startedCinemaBang = startedBangHere,
             statusSummary = summary,
         )
         return summary
     }
 
     /**
-     * Stops the Drum & Bass rave colour cycle cleanly, disarms Cinema Bang if started by party mode,
-     * and returns smart bulbs + IR Spotlights to normal Warm White Lounge lighting.
+     * Stops the Drum & Bass rave colour cycle cleanly and returns smart bulbs + IR Spotlights
+     * to normal Warm White Lounge lighting.
      */
     suspend fun stopParty(
         context: Context,
         isDemoMode: Boolean = false,
     ): String {
         val appContext = context.applicationContext
-        val wasStartedBang = _state.value.startedCinemaBang
         raveLoopJob?.cancel()
         raveLoopJob = null
 
@@ -451,9 +439,6 @@ object DrumAndBassController {
 
         _state.update { it.copy(isBusy = true, statusSummary = "Stopping party & restoring normal lights…") }
 
-        if (wasStartedBang && CinemaBangService.state.value.isRunning) {
-            CinemaBangService.stop(appContext)
-        }
         MacroPrefs.saveActivePreset(appContext, null)
 
         val tuyaCreds = TuyaPrefs.loadCredentials(appContext)

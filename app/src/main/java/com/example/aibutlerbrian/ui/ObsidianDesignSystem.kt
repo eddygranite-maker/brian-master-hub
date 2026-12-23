@@ -192,7 +192,7 @@ internal fun AmbientAuraHeader(
 }
 
 /**
- * Animated multi-bar audio-pulse visualizer shown when Cinema Bang is active.
+ * Animated multi-bar audio-pulse visualizer shown when Drum & Bass party mode is active.
  */
 @Composable
 internal fun AudioPulseIndicator(
@@ -201,7 +201,7 @@ internal fun AudioPulseIndicator(
     liveLevel: Float = 0f,
     modifier: Modifier = Modifier,
 ) {
-    val transition = rememberInfiniteTransition(label = "cinemaBangPulse")
+    val transition = rememberInfiniteTransition(label = "partyAudioPulse")
     val p1 by transition.animateFloat(
         initialValue = 0.25f,
         targetValue = 0.95f,
@@ -553,7 +553,7 @@ internal fun DrumAndBassPartyCard(
                     }
                     Text(
                         text = if (partyState.isActive) {
-                            "Rave cycle: ${partyState.currentColorLabel} • Big Lamp Music / Bass Flash"
+                            "Rave cycle: ${partyState.currentColorLabel} • Big Lamp Music / Rave Lights"
                         } else {
                             "175 BPM YouTube + Big Lamp Music Mode & Rave Cycle"
                         },

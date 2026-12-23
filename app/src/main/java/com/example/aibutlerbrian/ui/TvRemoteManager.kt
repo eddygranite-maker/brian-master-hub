@@ -25,7 +25,10 @@ import kotlinx.coroutines.withTimeoutOrNull
 
 internal const val TV_PREFS_NAME = "brian_tv_remote"
 internal const val DEFAULT_LIVING_ROOM_IP = "192.168.0.234"
+internal const val DEFAULT_BEDROOM_FIRE_TV_IP = "192.168.0.168"
+internal const val DEFAULT_BEDROOM_FIRE_TV_PORT = 5555
 private const val PREF_SELECTED_ROOM = "selected_tv_room"
+private const val PREF_BEDROOM_ADB_PORT = "bedroom_tv_adb_port"
 private const val PREF_TV_POWER_KEY_MODE = "tv_power_key_mode"
 private const val PREF_TV_CHANNEL_KEY_MODE = "tv_channel_key_mode"
 private const val PREF_TV_GUIDE_HOME_ID = "tv_guide_tuya_home_id"
@@ -128,8 +131,14 @@ internal fun saveSelectedTvRoom(context: Context, room: TvRoom) {
 
 internal fun loadRoomHost(context: Context, room: TvRoom): String {
     val prefs = context.getSharedPreferences(TV_PREFS_NAME, Context.MODE_PRIVATE)
-    val defaultIp = if (room == TvRoom.LIVING_ROOM) DEFAULT_LIVING_ROOM_IP else ""
-    return prefs.getString("${room.name.lowercase()}_tv_ip", defaultIp)?.trim().orEmpty()
+    val defaultIp = when (room) {
+        TvRoom.LIVING_ROOM -> DEFAULT_LIVING_ROOM_IP
+        TvRoom.BEDROOM -> DEFAULT_BEDROOM_FIRE_TV_IP
+    }
+    return prefs.getString("${room.name.lowercase()}_tv_ip", defaultIp)
+        ?.trim()
+        ?.takeIf { it.isNotEmpty() }
+        ?: defaultIp
 }
 
 internal fun saveRoomHost(context: Context, room: TvRoom, host: String) {
@@ -137,6 +146,22 @@ internal fun saveRoomHost(context: Context, room: TvRoom, host: String) {
         .getSharedPreferences(TV_PREFS_NAME, Context.MODE_PRIVATE)
         .edit()
         .putString("${room.name.lowercase()}_tv_ip", host.trim())
+        .apply()
+}
+
+internal fun loadBedroomAdbPort(context: Context): Int {
+    val saved = context
+        .getSharedPreferences(TV_PREFS_NAME, Context.MODE_PRIVATE)
+        .getInt(PREF_BEDROOM_ADB_PORT, DEFAULT_BEDROOM_FIRE_TV_PORT)
+    return saved.takeIf { it in 1..65535 } ?: DEFAULT_BEDROOM_FIRE_TV_PORT
+}
+
+internal fun saveBedroomAdbPort(context: Context, port: Int) {
+    val safePort = port.coerceIn(1, 65535)
+    context
+        .getSharedPreferences(TV_PREFS_NAME, Context.MODE_PRIVATE)
+        .edit()
+        .putInt(PREF_BEDROOM_ADB_PORT, safePort)
         .apply()
 }
 
@@ -186,10 +211,9 @@ internal object TvRemoteManager {
     @Synchronized
     fun activeRemoteOrDefault(context: Context): AndroidTvRemote? {
         val existing = cachedRemote
-        if (existing != null) return existing
-        val room = loadSelectedTvRoom(context)
-        val host = loadRoomHost(context, room).ifBlank { DEFAULT_LIVING_ROOM_IP }
-        return getOrCreateRemote(context, room, host)
+        if (existing != null && cachedRoom == TvRoom.LIVING_ROOM) return existing
+        val host = loadRoomHost(context, TvRoom.LIVING_ROOM).ifBlank { DEFAULT_LIVING_ROOM_IP }
+        return getOrCreateRemote(context, TvRoom.LIVING_ROOM, host)
     }
 
     private suspend fun ensureConnected(context: Context): Result<AndroidTvRemote> {

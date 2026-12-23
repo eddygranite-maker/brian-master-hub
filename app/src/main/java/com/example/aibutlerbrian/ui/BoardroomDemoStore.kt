@@ -2,6 +2,9 @@ package com.example.aibutlerbrian.ui
 
 import android.content.Context
 import androidx.core.content.edit
+import com.example.aibutlerbrian.lighting.BrothersPreset
+import com.example.aibutlerbrian.lighting.BrothersShadowState
+import com.example.aibutlerbrian.lighting.DynamicSpotlightSceneOption
 import com.example.aibutlerbrian.lighting.SavedLightingScene
 import com.example.aibutlerbrian.lighting.SpotlightPreset
 import com.example.aibutlerbrian.lighting.SpotlightShadowState
@@ -32,12 +35,15 @@ data class BoardroomDemoState(
     val enabled: Boolean = false,
     val activePreset: CinemaPreset? = null,
     val cinemaModeActive: Boolean = false,
-    val cinemaBangActive: Boolean = false,
-    val cinemaBangFlashCount: Int = 0,
     val spotlightShadow: SpotlightShadowState = SpotlightShadowState(
         activeColorKey = SpotlightPreset.WARM_WHITE.key,
         activeColorLabel = SpotlightPreset.WARM_WHITE.label,
         tuyaSceneName = "Spots Warm White",
+    ),
+    val brothersShadow: BrothersShadowState = BrothersShadowState(
+        activeKey = BrothersPreset.DAY.key,
+        activeLabel = BrothersPreset.DAY.label,
+        tuyaSceneName = "Turn Brothers to Day",
     ),
     val bulbs: List<DemoBulb> = defaultDemoBulbs(),
     val lastTvStatus: String = "Living Room TV • Connected (Demo)",
@@ -90,6 +96,17 @@ internal fun defaultDemoBulbs(): List<DemoBulb> = listOf(
     ),
 )
 
+internal fun defaultDemoSpotlightColors(): List<DynamicSpotlightSceneOption> = listOf(
+    DynamicSpotlightSceneOption("red", "Red", 0xFFE24C4BL, "demo", "demo_spot_red", "spots red"),
+    DynamicSpotlightSceneOption("blue", "Blue", 0xFF3B82F6L, "demo", "demo_spot_blue", "spots blue"),
+    DynamicSpotlightSceneOption("green", "Green", 0xFF22C55EL, "demo", "demo_spot_green", "spots green"),
+    DynamicSpotlightSceneOption("purple", "Purple", 0xFFA855F7L, "demo", "demo_spot_purple", "spots purple"),
+    DynamicSpotlightSceneOption("orange", "Orange", 0xFFFF8A2BL, "demo", "demo_spot_orange", "spots orange"),
+    DynamicSpotlightSceneOption("pink", "Pink", 0xFFEC4899L, "demo", "demo_spot_pink", "spots pink"),
+    DynamicSpotlightSceneOption("warm_white", "Warm White", 0xFFFFD27DL, "demo", "demo_spot_warm", "spots warm white"),
+    DynamicSpotlightSceneOption("fade", "Fade", 0xFFE5C07BL, "demo", "demo_spot_fade", "spots fade", isRainbowEffect = true),
+)
+
 internal fun defaultDemoSavedScenes(): List<SavedLightingScene> = listOf(
     SavedLightingScene(
         id = "demo_scene_evening",
@@ -114,7 +131,7 @@ internal fun defaultDemoSavedScenes(): List<SavedLightingScene> = listOf(
 /**
  * Boardroom Demo Mode state controller.
  * When enabled from System, simulates instant local lighting, IR spotlight,
- * Cinema Bang, and TV/Concierge state changes without network errors.
+ * Brothers, and TV/Concierge state changes without network errors.
  */
 object BoardroomDemoStore {
     private const val PREFS_NAME = "ai_brian_boardroom_demo"
@@ -152,7 +169,6 @@ object BoardroomDemoStore {
             } else {
                 current.copy(
                     enabled = false,
-                    cinemaBangActive = false,
                     lastBanner = null,
                 )
             }
@@ -223,7 +239,6 @@ object BoardroomDemoStore {
             st.copy(
                 activePreset = null,
                 cinemaModeActive = false,
-                cinemaBangActive = false,
                 bulbs = st.bulbs.map { it.copy(isOn = false) },
                 spotlightShadow = SpotlightShadowState(
                     activeColorKey = SpotlightPreset.OFF.key,
@@ -231,8 +246,14 @@ object BoardroomDemoStore {
                     tuyaSceneName = "Spots Off",
                     updatedAtMillis = System.currentTimeMillis(),
                 ),
+                brothersShadow = BrothersShadowState(
+                    activeKey = BrothersPreset.OFF.key,
+                    activeLabel = BrothersPreset.OFF.label,
+                    tuyaSceneName = "Brothers Off",
+                    updatedAtMillis = System.currentTimeMillis(),
+                ),
                 lastTvStatus = "Living Room TV • Standby (Demo)",
-                lastBanner = "Goodnight — All lights & spots off • TV off • Cinema Bang stopped.",
+                lastBanner = "Goodnight — All lights & spots off • TV off.",
             )
         }
         return _state.value.lastBanner.orEmpty()
@@ -329,8 +350,6 @@ object BoardroomDemoStore {
     fun applyRaveStep(hue: Int, colorLabel: String, accentHex: Long, spotPreset: SpotlightPreset) {
         _state.update { st ->
             st.copy(
-                cinemaBangActive = true,
-                cinemaBangFlashCount = st.cinemaBangFlashCount + 1,
                 bulbs = st.bulbs.map { bulb ->
                     if (bulb.room == LightingRoom.LIVING_ROOM) {
                         bulb.copy(
@@ -360,7 +379,6 @@ object BoardroomDemoStore {
         _state.update { st ->
             st.copy(
                 activePreset = null,
-                cinemaBangActive = false,
                 bulbs = st.bulbs.map { bulb ->
                     if (bulb.room == LightingRoom.LIVING_ROOM) {
                         bulb.copy(
@@ -387,32 +405,48 @@ object BoardroomDemoStore {
     }
 
     fun setSpotlightPreset(preset: SpotlightPreset): String {
+        val sceneName = if (preset == SpotlightPreset.FADE) "spots fade" else "Spots ${preset.label}"
         _state.update { st ->
             st.copy(
                 spotlightShadow = SpotlightShadowState(
                     activeColorKey = preset.key,
                     activeColorLabel = preset.label,
-                    tuyaSceneName = "Spots ${preset.label}",
+                    tuyaSceneName = sceneName,
                     updatedAtMillis = System.currentTimeMillis(),
                 ),
-                lastBanner = "Demo: IR Spotlights → ${preset.label}.",
+                lastBanner = "Demo: Spotlights → ${preset.label} ($sceneName).",
             )
         }
         return _state.value.lastBanner.orEmpty()
     }
 
-    fun toggleCinemaBang(): String {
+    fun setDynamicSpotlightColor(option: DynamicSpotlightSceneOption): String {
         _state.update { st ->
-            val next = !st.cinemaBangActive
-            val nextFlashes = if (next) st.cinemaBangFlashCount + 1 else st.cinemaBangFlashCount
             st.copy(
-                cinemaBangActive = next,
-                cinemaBangFlashCount = nextFlashes,
-                lastBanner = if (next) {
-                    "Demo: Cinema Bang live — listening for sub-bass impacts (<180Hz)."
-                } else {
-                    "Demo: Cinema Bang stopped."
-                },
+                spotlightShadow = SpotlightShadowState(
+                    activeColorKey = option.colorKey,
+                    activeColorLabel = option.label,
+                    tuyaHomeId = option.tuyaHomeId,
+                    tuyaSceneId = option.tuyaSceneId,
+                    tuyaSceneName = option.tuyaSceneName,
+                    updatedAtMillis = System.currentTimeMillis(),
+                ),
+                lastBanner = "Demo: Spotlights → ${option.label}.",
+            )
+        }
+        return _state.value.lastBanner.orEmpty()
+    }
+
+    fun setBrothersPreset(preset: BrothersPreset): String {
+        _state.update { st ->
+            st.copy(
+                brothersShadow = BrothersShadowState(
+                    activeKey = preset.key,
+                    activeLabel = preset.label,
+                    tuyaSceneName = "Brothers ${preset.label}",
+                    updatedAtMillis = System.currentTimeMillis(),
+                ),
+                lastBanner = "Demo: Brothers → ${preset.label}.",
             )
         }
         return _state.value.lastBanner.orEmpty()

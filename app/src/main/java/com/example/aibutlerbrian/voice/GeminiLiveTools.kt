@@ -3,6 +3,7 @@ package com.example.aibutlerbrian.voice
 import android.content.Context
 import android.util.Log
 import com.example.aibutlerbrian.androidtv.AndroidTvKey
+import com.example.aibutlerbrian.androidtv.FireTvAdbClient
 import com.example.aibutlerbrian.androidtv.RemoteMessage
 import com.example.aibutlerbrian.home.GoogleHomeController
 import com.example.aibutlerbrian.home.HomeCommandResult
@@ -18,6 +19,7 @@ import com.example.aibutlerbrian.tuya.TuyaCloudClient
 import com.example.aibutlerbrian.tuya.TuyaDevice
 import com.example.aibutlerbrian.tuya.TuyaPrefs
 import com.example.aibutlerbrian.tuya.TuyaScene
+import com.example.aibutlerbrian.tv.TvRoom
 import com.example.aibutlerbrian.ui.ChecklistItem
 import com.example.aibutlerbrian.ui.SavedAppointment
 import com.example.aibutlerbrian.ui.TvRemoteManager
@@ -139,6 +141,8 @@ object GeminiLiveTools {
 
     internal val TV_CONTROL_ACTIONS = listOf(
         "power",
+        "power_on",
+        "power_off",
         "volume_up",
         "volume_down",
         "mute",
@@ -329,8 +333,8 @@ object GeminiLiveTools {
                 "1) Use set_bulb_color to change the colour (name or hex) and/or brightness (1-100) of any smart bulb, room ('bedroom', 'living room'), or 'all' lights. " +
                 "2) Use set_spotlight_color to set the IR spotlights to any colour or mode (e.g. red, blue, green, purple, orange, pink, warm white, fade, on, off) via Tuya Tap-to-Run scenes. " +
                 "3) Use activate_lighting_scene (with sceneName) to activate any saved Lighting Snapshot scene, built-in scene (Goodnight, Evening, Films, Cinema Mode), or Cinema Genre Preset: Horror (Red), Docs (Blue — also map 'underwater' to Docs), and Wildlife (Green — also map 'jungle' or 'jungle lighting' to Wildlife). " +
-                "4) Use tv_launch_app (with appName) to launch streaming apps directly on the Living Room TV. " +
-                "5) Use tv_control (with action and optional steps) for TV power, volume up/down (e.g. steps=5), mute, play/pause, home, back, directional navigation (up/down/left/right), select, guide, and live_tv. " +
+                "4) Use tv_launch_app (with appName and optional room='living_room'|'bedroom') to launch streaming apps on either the Living Room TCL TV or the Bedroom Fire TV Stick (pass room='bedroom' whenever Ed says 'bedroom tv' or 'bedroom firestick'). " +
+                "5) Use tv_control (with action, optional steps, and optional room='living_room'|'bedroom') for TV power (power, power_on, power_off), volume up/down (e.g. steps=5), mute, play/pause, home, back, directional navigation (up/down/left/right), select, guide, and live_tv. " +
                 "Map phrases like 'Open the TV guide', 'Show the EPG', 'What's on TV', or 'Switch to Live TV' directly to tv_control(action='guide') or tv_control(action='live_tv') (both trigger the mapped Tuya IR 'tv guide' Tap-to-Run scene). " +
                 "6) Use run_macro (with macroName='cinema', 'goodnight', 'horror', 'docs', or 'wildlife') for full-room Cinema Mode, Goodnight, or Cinema Genre Preset routines ('jungle'/'jungle lighting' -> 'wildlife', 'underwater' -> 'docs'). " +
                 "7) Use add_shopping_item (with item) when Ed asks to add something to his shopping list. " +
@@ -634,7 +638,7 @@ object GeminiLiveTools {
                 .put("name", TOOL_TV_LAUNCH_APP)
                 .put(
                     "description",
-                    "Launch a streaming app directly on the paired Android TV / Living Room TV.",
+                    "Launch a streaming app on the Living Room TCL Android TV or Bedroom Fire TV Stick.",
                 )
                 .put(
                     "parameters",
@@ -642,15 +646,25 @@ object GeminiLiveTools {
                         .put("type", "OBJECT")
                         .put(
                             "properties",
-                            JSONObject().put(
-                                "appName",
-                                JSONObject()
-                                    .put("type", "STRING")
-                                    .put(
-                                        "description",
-                                        "Name of the streaming app to launch on the TV (e.g. Netflix, BBC iPlayer, YouTube, ITVX, Channel 4, 5, discovery+, Prime Video, Disney+, Paramount+, Pluto TV, Blaze, Plex, Rakuten TV, DocPlay, Google TV, Tubi, Red Bull TV, YouTube Music).",
-                                    ),
-                            ),
+                            JSONObject()
+                                .put(
+                                    "appName",
+                                    JSONObject()
+                                        .put("type", "STRING")
+                                        .put(
+                                            "description",
+                                            "Name of the streaming app to launch on the TV (e.g. Netflix, BBC iPlayer, YouTube, ITVX, Channel 4, 5, discovery+, Prime Video, Disney+, Paramount+, Pluto TV, Blaze, Plex, Rakuten TV, DocPlay, Google TV, Tubi, Red Bull TV, YouTube Music).",
+                                        ),
+                                )
+                                .put(
+                                    "room",
+                                    JSONObject()
+                                        .put("type", "STRING")
+                                        .put(
+                                            "description",
+                                            "Optional TV room: 'living_room' (default TCL TV) or 'bedroom' (Bedroom Fire TV Stick).",
+                                        ),
+                                ),
                         )
                         .put("required", JSONArray().put("appName")),
                 ),
@@ -686,6 +700,15 @@ object GeminiLiveTools {
                                         .put(
                                             "description",
                                             "Optional repeat count (default 1, e.g. 5 for 'turn volume down 5 notches').",
+                                        ),
+                                )
+                                .put(
+                                    "room",
+                                    JSONObject()
+                                        .put("type", "STRING")
+                                        .put(
+                                            "description",
+                                            "Optional TV room: 'living_room' (default TCL TV) or 'bedroom' (Bedroom Fire TV Stick).",
                                         ),
                                 ),
                         )
@@ -1570,6 +1593,21 @@ object GeminiLiveTools {
         return failure("No matching smart-home device, TV command, or scene found for '$effectiveCommand'.")
     }
 
+    private fun resolveTvRoomFromArgs(context: Context, args: JSONObject, extraHint: String = ""): TvRoom {
+        val rawRoom = args.optString("room")
+            .ifBlank { args.optString("tvRoom") }
+            .ifBlank { args.optString("target") }
+            .trim()
+        val combined = "$rawRoom $extraHint".lowercase(Locale.UK)
+        if (combined.contains("bedroom") || combined.contains("firestick") || combined.contains("fire stick") || combined.contains("fire tv")) {
+            return TvRoom.BEDROOM
+        }
+        if (combined.contains("living") || combined.contains("lounge") || combined.contains("tcl")) {
+            return TvRoom.LIVING_ROOM
+        }
+        return loadSelectedTvRoom(context.applicationContext)
+    }
+
     private suspend fun handleTvLaunchApp(context: Context, args: JSONObject): GeminiToolResult {
         val requestedName = args.optString("appName")
             .ifBlank { args.optString("app_name") }
@@ -1581,7 +1619,13 @@ object GeminiLiveTools {
             )
         }
 
-        val app = findMatchingTvApp(requestedName)
+        val targetRoom = resolveTvRoomFromArgs(context, args, requestedName)
+        val cleanedAppName = BrianVoiceCommandRouter.canonicalizeTvRoomMentions(requestedName)
+            .replace(Regex("""(?i)\s+on\s+(?:the\s+)?tv$"""), "")
+            .trim()
+            .ifBlank { requestedName }
+
+        val app = findMatchingTvApp(cleanedAppName)
             ?: return failure(
                 "I couldn't find a TV app matching '$requestedName'. Supported TV apps: ${TV_LAUNCHABLE_APP_NAMES.joinToString()}."
             )
@@ -1590,13 +1634,22 @@ object GeminiLiveTools {
             return failure("${app.label} is only available on this phone, not as a TV app launch.")
         }
 
-        val roomName = loadSelectedTvRoom(context.applicationContext).displayName
-        val result = TvRemoteManager.launchOnTv(
-            context = context.applicationContext,
-            uri = app.deepLink,
-            appLabel = app.label,
-            ensureAwake = true,
-        )
+        val appContext = context.applicationContext
+        val roomName = if (targetRoom == TvRoom.BEDROOM) "Bedroom Fire TV" else targetRoom.displayName
+        val result = if (targetRoom == TvRoom.BEDROOM) {
+            FireTvAdbClient.launchApp(
+                context = appContext,
+                appNameOrPackage = app.label,
+                ensureAwake = true,
+            )
+        } else {
+            TvRemoteManager.launchOnTv(
+                context = appContext,
+                uri = app.deepLink,
+                appLabel = app.label,
+                ensureAwake = true,
+            )
+        }
         return result.fold(
             onSuccess = {
                 success(
@@ -1622,61 +1675,82 @@ object GeminiLiveTools {
 
         val steps = parseTvControlSteps(args)
         val appContext = context.applicationContext
-        val roomName = loadSelectedTvRoom(appContext).displayName
+        val targetRoom = resolveTvRoomFromArgs(context, args, rawAction)
+        val roomName = if (targetRoom == TvRoom.BEDROOM) "Bedroom Fire TV" else targetRoom.displayName
 
-        val outcome: Result<String> = when (action) {
-            "power" -> TvRemoteManager.sendPowerOnTv(appContext, allowTuyaFallback = true)
-            "volume_up" -> TvRemoteManager.sendKeysOnTv(
-                context = appContext,
-                keys = List(steps) { AndroidTvKey.VolumeUp },
-                label = if (steps > 1) "Volume Up ×$steps" else "Volume Up",
-                gapMs = 80L,
-            )
-            "volume_down" -> TvRemoteManager.sendKeysOnTv(
-                context = appContext,
-                keys = List(steps) { AndroidTvKey.VolumeDown },
-                label = if (steps > 1) "Volume Down ×$steps" else "Volume Down",
-                gapMs = 80L,
-            )
-            "mute" -> TvRemoteManager.sendKeyOnTv(appContext, AndroidTvKey.Mute, "Mute")
-            "play_pause" -> TvRemoteManager.sendKeyOnTv(appContext, AndroidTvKey.MediaPlayPause, "Play/Pause")
-            "home" -> TvRemoteManager.sendKeyOnTv(appContext, AndroidTvKey.Home, "Home")
-            "back" -> TvRemoteManager.sendKeysOnTv(
-                context = appContext,
-                keys = List(steps) { AndroidTvKey.Back },
-                label = "Back",
-                gapMs = 100L,
-            )
-            "up" -> TvRemoteManager.sendKeysOnTv(
-                context = appContext,
-                keys = List(steps) { AndroidTvKey.DPadUp },
-                label = "Up",
-                gapMs = 90L,
-            )
-            "down" -> TvRemoteManager.sendKeysOnTv(
-                context = appContext,
-                keys = List(steps) { AndroidTvKey.DPadDown },
-                label = "Down",
-                gapMs = 90L,
-            )
-            "left" -> TvRemoteManager.sendKeysOnTv(
-                context = appContext,
-                keys = List(steps) { AndroidTvKey.DPadLeft },
-                label = "Left",
-                gapMs = 90L,
-            )
-            "right" -> TvRemoteManager.sendKeysOnTv(
-                context = appContext,
-                keys = List(steps) { AndroidTvKey.DPadRight },
-                label = "Right",
-                gapMs = 90L,
-            )
-            "select" -> TvRemoteManager.sendKeyOnTv(appContext, AndroidTvKey.DPadCenter, "Select")
-            "guide", "live_tv" -> TvRemoteManager.openTvGuide(
-                context = appContext,
-                preloadedScenes = cachedInventory?.takeIf { it.isFresh() }?.tuyaScenes,
-            )
-            else -> Result.failure(IllegalArgumentException("Unsupported TV action '$action'."))
+        val outcome: Result<String> = if (targetRoom == TvRoom.BEDROOM) {
+            when (action) {
+                "power_on" -> FireTvAdbClient.sendPower(appContext, turnOn = true)
+                "power_off" -> FireTvAdbClient.sendPower(appContext, turnOn = false)
+                "power" -> FireTvAdbClient.togglePower(appContext)
+                "volume_up" -> FireTvAdbClient.sendKeyEvents(appContext, FireTvAdbClient.KEYCODE_VOLUME_UP, steps, "Volume Up", gapMs = 80L)
+                "volume_down" -> FireTvAdbClient.sendKeyEvents(appContext, FireTvAdbClient.KEYCODE_VOLUME_DOWN, steps, "Volume Down", gapMs = 80L)
+                "mute" -> FireTvAdbClient.sendKeyEvent(appContext, FireTvAdbClient.KEYCODE_VOLUME_MUTE, "Mute")
+                "play_pause" -> FireTvAdbClient.sendKeyEvent(appContext, FireTvAdbClient.KEYCODE_MEDIA_PLAY_PAUSE, "Play/Pause")
+                "home" -> FireTvAdbClient.sendKeyEvent(appContext, FireTvAdbClient.KEYCODE_HOME, "Home")
+                "back" -> FireTvAdbClient.sendKeyEvents(appContext, FireTvAdbClient.KEYCODE_BACK, steps, "Back", gapMs = 100L)
+                "up" -> FireTvAdbClient.sendKeyEvents(appContext, FireTvAdbClient.KEYCODE_DPAD_UP, steps, "Up", gapMs = 90L)
+                "down" -> FireTvAdbClient.sendKeyEvents(appContext, FireTvAdbClient.KEYCODE_DPAD_DOWN, steps, "Down", gapMs = 90L)
+                "left" -> FireTvAdbClient.sendKeyEvents(appContext, FireTvAdbClient.KEYCODE_DPAD_LEFT, steps, "Left", gapMs = 90L)
+                "right" -> FireTvAdbClient.sendKeyEvents(appContext, FireTvAdbClient.KEYCODE_DPAD_RIGHT, steps, "Right", gapMs = 90L)
+                "select" -> FireTvAdbClient.sendKeyEvent(appContext, FireTvAdbClient.KEYCODE_DPAD_CENTER, "Select")
+                else -> Result.failure(IllegalArgumentException("Action '$action' is not supported on Bedroom Fire TV."))
+            }
+        } else {
+            when (action) {
+                "power", "power_on", "power_off" -> TvRemoteManager.sendPowerOnTv(appContext, allowTuyaFallback = true)
+                "volume_up" -> TvRemoteManager.sendKeysOnTv(
+                    context = appContext,
+                    keys = List(steps) { AndroidTvKey.VolumeUp },
+                    label = if (steps > 1) "Volume Up ×$steps" else "Volume Up",
+                    gapMs = 80L,
+                )
+                "volume_down" -> TvRemoteManager.sendKeysOnTv(
+                    context = appContext,
+                    keys = List(steps) { AndroidTvKey.VolumeDown },
+                    label = if (steps > 1) "Volume Down ×$steps" else "Volume Down",
+                    gapMs = 80L,
+                )
+                "mute" -> TvRemoteManager.sendKeyOnTv(appContext, AndroidTvKey.Mute, "Mute")
+                "play_pause" -> TvRemoteManager.sendKeyOnTv(appContext, AndroidTvKey.MediaPlayPause, "Play/Pause")
+                "home" -> TvRemoteManager.sendKeyOnTv(appContext, AndroidTvKey.Home, "Home")
+                "back" -> TvRemoteManager.sendKeysOnTv(
+                    context = appContext,
+                    keys = List(steps) { AndroidTvKey.Back },
+                    label = "Back",
+                    gapMs = 100L,
+                )
+                "up" -> TvRemoteManager.sendKeysOnTv(
+                    context = appContext,
+                    keys = List(steps) { AndroidTvKey.DPadUp },
+                    label = "Up",
+                    gapMs = 90L,
+                )
+                "down" -> TvRemoteManager.sendKeysOnTv(
+                    context = appContext,
+                    keys = List(steps) { AndroidTvKey.DPadDown },
+                    label = "Down",
+                    gapMs = 90L,
+                )
+                "left" -> TvRemoteManager.sendKeysOnTv(
+                    context = appContext,
+                    keys = List(steps) { AndroidTvKey.DPadLeft },
+                    label = "Left",
+                    gapMs = 90L,
+                )
+                "right" -> TvRemoteManager.sendKeysOnTv(
+                    context = appContext,
+                    keys = List(steps) { AndroidTvKey.DPadRight },
+                    label = "Right",
+                    gapMs = 90L,
+                )
+                "select" -> TvRemoteManager.sendKeyOnTv(appContext, AndroidTvKey.DPadCenter, "Select")
+                "guide", "live_tv" -> TvRemoteManager.openTvGuide(
+                    context = appContext,
+                    preloadedScenes = cachedInventory?.takeIf { it.isFresh() }?.tuyaScenes,
+                )
+                else -> Result.failure(IllegalArgumentException("Unsupported TV action '$action'."))
+            }
         }
 
         return outcome.fold(
@@ -1684,6 +1758,8 @@ object GeminiLiveTools {
                 val stepWord = if (steps == 1) "step" else "steps"
                 val statusMsg = when (action) {
                     "power" -> "Toggled power on $roomName"
+                    "power_on" -> "Woke $roomName (HDMI-CEC On)"
+                    "power_off" -> "Put $roomName to sleep (HDMI-CEC Off)"
                     "volume_up" -> "Raised TV volume by $steps $stepWord"
                     "volume_down" -> "Lowered TV volume by $steps $stepWord"
                     "mute" -> "Toggled mute on $roomName"
@@ -1870,6 +1946,8 @@ object GeminiLiveTools {
             .replace(Regex("\\s+"), "_")
         return when (norm) {
             "power", "tv_power", "power_toggle", "turn_off", "turn_on", "sleep" -> "power"
+            "power_on", "wake", "wakeup", "wake_up" -> "power_on"
+            "power_off", "standby" -> "power_off"
             "volume_up", "vol_up", "louder", "increase_volume" -> "volume_up"
             "volume_down", "vol_down", "quieter", "decrease_volume", "lower_volume" -> "volume_down"
             "mute", "unmute", "toggle_mute" -> "mute"

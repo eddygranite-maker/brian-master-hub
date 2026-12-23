@@ -3,6 +3,7 @@ package com.example.aibutlerbrian.voice
 import android.content.Context
 import android.util.Log
 import com.example.aibutlerbrian.androidtv.AndroidTvKey
+import com.example.aibutlerbrian.androidtv.FireTvAdbClient
 import com.example.aibutlerbrian.androidtv.RemoteMessage
 import com.example.aibutlerbrian.cinema.CinemaModeManager
 import com.example.aibutlerbrian.cinema.CinemaPhase
@@ -11,8 +12,11 @@ import com.example.aibutlerbrian.lepro.LeproCloudClient
 import com.example.aibutlerbrian.lepro.LeproCredentials
 import com.example.aibutlerbrian.lepro.LeproDevice
 import com.example.aibutlerbrian.lepro.LeproPrefs
+import com.example.aibutlerbrian.lighting.BrothersPreset
 import com.example.aibutlerbrian.lighting.LightingAutomation
 import com.example.aibutlerbrian.lighting.LightingAutomationManager
+import com.example.aibutlerbrian.lighting.LightingSceneStore
+import com.example.aibutlerbrian.lighting.SpotlightPreset
 import com.example.aibutlerbrian.macros.CinemaPreset
 import com.example.aibutlerbrian.macros.MacroRunner
 import com.example.aibutlerbrian.tuya.LightingRoom
@@ -21,6 +25,7 @@ import com.example.aibutlerbrian.tuya.TuyaCredentials
 import com.example.aibutlerbrian.tuya.TuyaDevice
 import com.example.aibutlerbrian.tuya.TuyaPrefs
 import com.example.aibutlerbrian.tuya.TuyaScene
+import com.example.aibutlerbrian.tv.TvRoom
 import com.example.aibutlerbrian.ui.TvRemoteManager
 import java.util.Locale
 import kotlinx.coroutines.CancellationException
@@ -49,6 +54,8 @@ enum class BrianVoiceIntent {
     ALL_LIGHTS_OFF,
     LIGHT_DEVICE_ON,
     LIGHT_DEVICE_OFF,
+    SPOTLIGHT_SCENE,
+    BROTHERS_SCENE,
     TV_ON,
     TV_OFF,
     TV_CHANNEL_UP,
@@ -75,6 +82,14 @@ sealed class BrianVoiceCommand(val intent: BrianVoiceIntent) {
 
     data class LightDevice(val targetName: String, val turnOn: Boolean) : BrianVoiceCommand(
         if (turnOn) BrianVoiceIntent.LIGHT_DEVICE_ON else BrianVoiceIntent.LIGHT_DEVICE_OFF
+    )
+
+    data class SpotlightScene(val colorQuery: String) : BrianVoiceCommand(
+        BrianVoiceIntent.SPOTLIGHT_SCENE
+    )
+
+    data class BrothersScene(val preset: BrothersPreset) : BrianVoiceCommand(
+        BrianVoiceIntent.BROTHERS_SCENE
     )
 
     data class TvPower(val turnOn: Boolean) : BrianVoiceCommand(
@@ -112,6 +127,8 @@ sealed class BrianVoiceCommand(val intent: BrianVoiceIntent) {
         Pause -> "Pause"
         is AllLights -> "AllLights(turnOn=$turnOn)"
         is LightDevice -> "LightDevice(target='$targetName', turnOn=$turnOn)"
+        is SpotlightScene -> "SpotlightScene(color='$colorQuery', transport=TuyaScene)"
+        is BrothersScene -> "BrothersScene(preset=${preset.label}, transport=TuyaScene)"
         is TvPower -> "TvPower(turnOn=$turnOn, transport=TuyaIR)"
         is TvChannelStep -> "TvChannelStep(up=$up, transport=TuyaIR)"
         is TvChannelNumber -> "TvChannelNumber(digits='$digits', transport=AndroidTvProto)"
@@ -167,6 +184,19 @@ object BrianVoiceCommandRouter {
     private val TV_POWER_TARGET_FIRST = Regex(
         """^(?:(?:turn|switch|power|shut)\s+)?(?:the\s+)?(?:tv|telly|television)\s+(on|off)$"""
     )
+    private val TV_WAKE_PATTERN = Regex(
+        """^(?:wake(?:\s+up)?)\s+(?:the\s+)?(?:tv|telly|television)$"""
+    )
+    private val TV_SLEEP_PATTERN = Regex(
+        """^(?:sleep|put\s+(?:the\s+)?(?:tv|telly|television)\s+to\s+sleep)\s*(?:the\s+)?(?:tv|telly|television)?$"""
+    )
+
+    private val BEDROOM_TV_PHRASE = Regex(
+        """\b(?:bedroom\s+(?:tv|telly|television|firestick|fire\s+stick|fire\s+tv)|firestick|fire\s+stick|fire\s+tv)\b"""
+    )
+    private val LIVING_ROOM_TV_PHRASE = Regex(
+        """\b(?:living\s+room\s+(?:tv|telly|television)|lounge\s+(?:tv|telly|television)|tcl\s+tv)\b"""
+    )
 
     private val CHANNEL_NUMBER_PATTERN = Regex(
         """^(?:(?:go to|switch to|change to|put on|tune to|select)\s+)?(?:tv\s+)?(?:channel|press|number)\s+(.+)$"""
@@ -191,6 +221,18 @@ object BrianVoiceCommandRouter {
     )
     private val LIGHT_BARE_TARGET_PATTERN = Regex(
         """^(?:the\s+|my\s+)?(.+?)\s+(on|off)$"""
+    )
+
+    private val SPOTLIGHT_COLOR_COMMAND_PATTERN = Regex(
+        """^(?:(?:turn|switch|set|change|put)\s+)?(?:the\s+|my\s+)?(?:ir\s+)?(?:spots|spotlights?)(?:\s+to)?\s+(.+)$"""
+    )
+
+    private val SPOTLIGHT_FADE_VERB_FIRST_PATTERN = Regex(
+        """^(?:fade|rainbow)\s+(?:the\s+|my\s+)?(?:ir\s+)?(?:spots|spotlights?)$"""
+    )
+
+    private val BROTHERS_MODE_COMMAND_PATTERN = Regex(
+        """^(?:(?:turn|switch|set|change|put)\s+)?(?:the\s+|my\s+)?brothers?(?:\s+to)?\s+(.+)$"""
     )
 
     private val BLOCKED_BARE_FIRST_WORDS = setOf(
@@ -327,13 +369,33 @@ object BrianVoiceCommandRouter {
         }
     }
 
+    internal fun detectExplicitTvRoom(rawTranscript: String): TvRoom? {
+        val norm = normalizeTranscript(rawTranscript)
+        if (norm.isBlank()) return null
+        if (BEDROOM_TV_PHRASE.containsMatchIn(norm)) return TvRoom.BEDROOM
+        if (LIVING_ROOM_TV_PHRASE.containsMatchIn(norm)) return TvRoom.LIVING_ROOM
+        return null
+    }
+
+    internal fun canonicalizeTvRoomMentions(text: String): String {
+        val replaced = text
+            .replace(BEDROOM_TV_PHRASE, "tv")
+            .replace(LIVING_ROOM_TV_PHRASE, "tv")
+            .replace(MULTI_WHITESPACE, " ")
+            .trim()
+        return replaced
+    }
+
     fun matchIntent(rawTranscript: String): BrianVoiceIntent? =
         matchCommand(rawTranscript)?.intent
 
     fun matchCommand(rawTranscript: String): BrianVoiceCommand? {
         val normalized = normalizeTranscript(rawTranscript)
         if (normalized.isBlank()) return null
-        val text = stripPoliteWrappers(normalized)
+        val rawText = stripPoliteWrappers(normalized)
+        if (rawText.isBlank()) return null
+        val explicitRoom = detectExplicitTvRoom(rawText)
+        val text = if (explicitRoom != null) canonicalizeTvRoomMentions(rawText) else rawText
         if (text.isBlank()) return null
 
         // 1. Multi-device Scenes (Goodnight, Evening, Films, Cinema Mode, Intermission) & Pause
@@ -399,12 +461,18 @@ object BrianVoiceCommandRouter {
             return BrianVoiceCommand.CinemaPresetCommand(preset)
         }
 
-        // 3. TV Power (routed to Tuya IR blaster)
+        // 3. TV Power (routed to Tuya IR blaster for Living Room, HDMI-CEC Wake/Sleep ADB for Bedroom Fire TV)
         TV_POWER_ACTION_FIRST.matchEntire(text)?.let { match ->
             return BrianVoiceCommand.TvPower(turnOn = match.groupValues[1] == "on")
         }
         TV_POWER_TARGET_FIRST.matchEntire(text)?.let { match ->
             return BrianVoiceCommand.TvPower(turnOn = match.groupValues[1] == "on")
+        }
+        if (TV_WAKE_PATTERN.matches(text)) {
+            return BrianVoiceCommand.TvPower(turnOn = true)
+        }
+        if (explicitRoom != null && (text == "sleep tv" || text == "put tv to sleep" || text == "tv sleep")) {
+            return BrianVoiceCommand.TvPower(turnOn = false)
         }
 
         // 4. TV Channel Up / Down (routed to Tuya IR blaster)
@@ -427,23 +495,27 @@ object BrianVoiceCommandRouter {
             }
         }
 
-        // 6. TV Mute (routed to AndroidTvProto)
-        if (text in setOf("mute", "mute tv", "mute the tv", "tv mute", "unmute", "unmute tv", "unmute the tv", "toggle mute")) {
+        // 6. TV Mute (routed to AndroidTvProto / Bedroom Fire TV ADB)
+        val tvStripped = text.replace(Regex("""\s+on\s+(?:the\s+)?tv$"""), "").trim()
+        if (tvStripped in setOf("mute", "mute tv", "mute the tv", "tv mute", "unmute", "unmute tv", "unmute the tv", "toggle mute")) {
             return BrianVoiceCommand.TvMute
         }
 
-        // 7. TV Volume Up / Down (routed to AndroidTvProto)
-        VOLUME_UP_STEP_PATTERN.matchEntire(text)?.let { match ->
+        // 7. TV Volume Up / Down (routed to AndroidTvProto / Bedroom Fire TV ADB)
+        val volumeText = tvStripped
+            .replace(Regex("""^(?:the\s+)?tv\s+"""), "tv ")
+            .trim()
+        VOLUME_UP_STEP_PATTERN.matchEntire(volumeText)?.let { match ->
             val steps = parseOptionalStepCount(match.groupValues[1])
             return BrianVoiceCommand.TvVolume(up = true, steps = steps)
         }
-        VOLUME_DOWN_STEP_PATTERN.matchEntire(text)?.let { match ->
+        VOLUME_DOWN_STEP_PATTERN.matchEntire(volumeText)?.let { match ->
             val steps = parseOptionalStepCount(match.groupValues[1])
             return BrianVoiceCommand.TvVolume(up = false, steps = steps)
         }
 
-        // 8. TV Navigation (routed to AndroidTvProto)
-        matchTvNavigation(text)?.let { return it }
+        // 8. TV Navigation (routed to AndroidTvProto / Bedroom Fire TV ADB)
+        matchTvNavigation(tvStripped)?.let { return it }
 
         // 9. All Lights (routed to TuyaCloudClient + LeproCloudClient)
         ALL_LIGHTS_ACTION_FIRST.matchEntire(text)?.let { match ->
@@ -453,8 +525,15 @@ object BrianVoiceCommandRouter {
             return BrianVoiceCommand.AllLights(turnOn = match.groupValues[1] == "on")
         }
 
-        // 10. Individual Lights / Groups by Name (routed to TuyaCloudClient + LeproCloudClient)
+        // 10. Synced `spots <colour>` & `spots fade` / `fade the spots` Tap-to-Run scenes
+        matchSpotlightColorCommand(text)?.let { return it }
+
+        // 11. Individual Lights / Groups by Name (routed to TuyaCloudClient + LeproCloudClient,
+        //     with Spots & Brothers ON/OFF auto-triggering Tuya Tap-to-Run scenes)
         matchNamedLightCommand(text)?.let { return it }
+
+        // 12. Brothers Tap-to-Run modes ("turn brothers to day/night", "brothers plus colour")
+        matchBrothersModeCommand(text)?.let { return it }
 
         return null
     }
@@ -542,6 +621,48 @@ object BrianVoiceCommandRouter {
     private fun cleanLightTarget(rawTarget: String): String = rawTarget
         .replace(Regex("^(?:the|my)\\s+"), "")
         .trim()
+
+    internal fun isSpotlightTargetName(targetName: String): Boolean {
+        val norm = normalizeTranscript(targetName)
+            .replace(Regex("^(?:the|my|ir)\\s+"), "")
+            .trim()
+        return norm in setOf("spot", "spots", "spotlight", "spotlights", "ir spots", "ir spotlights")
+    }
+
+    internal fun isBrothersTargetName(targetName: String): Boolean {
+        val norm = normalizeTranscript(targetName)
+            .replace(Regex("^(?:the|my)\\s+"), "")
+            .trim()
+        return norm == "brother" || norm == "brothers" || norm == "brothers light" || norm == "brothers lights"
+    }
+
+    private fun matchSpotlightColorCommand(text: String): BrianVoiceCommand.SpotlightScene? {
+        if (SPOTLIGHT_FADE_VERB_FIRST_PATTERN.matches(text) ||
+            text in setOf("turn on spots fade", "spots fade on", "start spots fade", "activate spots fade")
+        ) {
+            return BrianVoiceCommand.SpotlightScene(colorQuery = "fade")
+        }
+        val match = SPOTLIGHT_COLOR_COMMAND_PATTERN.matchEntire(text) ?: return null
+        val remainder = match.groupValues[1].trim()
+        if (remainder.isBlank() || remainder == "on" || remainder == "off") return null
+        // Guard against unrelated sentences with too many words
+        val words = remainder.split(" ").filter { it.isNotBlank() }
+        if (words.isEmpty() || words.size > 4) return null
+        if (words.first() in BLOCKED_BARE_FIRST_WORDS) return null
+        return BrianVoiceCommand.SpotlightScene(colorQuery = remainder)
+    }
+
+    private fun matchBrothersModeCommand(text: String): BrianVoiceCommand.BrothersScene? {
+        val match = BROTHERS_MODE_COMMAND_PATTERN.matchEntire(text) ?: return null
+        val remainder = match.groupValues[1].trim()
+        val preset = when (remainder) {
+            "day", "daytime", "day mode" -> BrothersPreset.DAY
+            "night", "nighttime", "night mode" -> BrothersPreset.NIGHT
+            "plus colour", "plus color", "colour plus", "color plus", "colour", "color" -> BrothersPreset.COLOUR_PLUS
+            else -> null
+        } ?: return null
+        return BrianVoiceCommand.BrothersScene(preset = preset)
+    }
 
     private fun parseOptionalStepCount(raw: String): Int {
         val cleaned = raw.trim()
@@ -719,12 +840,13 @@ object BrianVoiceCommandRouter {
     suspend fun routeCandidates(
         context: Context,
         transcripts: List<String>,
+        defaultTvRoom: TvRoom = TvRoom.LIVING_ROOM,
     ): BrianVoiceRouteResult? {
         for (candidate in transcripts) {
             val command = matchCommand(candidate)
             if (command != null) {
                 Log.d(TAG, "Command router matched ${command.describe()} from candidate='$candidate'")
-                return executeCommand(context, command, candidate)
+                return executeCommand(context, command, candidate, defaultTvRoom)
             }
         }
         Log.d(TAG, "Command router: no matching action for candidates=$transcripts")
@@ -734,23 +856,27 @@ object BrianVoiceCommandRouter {
     suspend fun route(
         context: Context,
         transcript: String,
+        defaultTvRoom: TvRoom = TvRoom.LIVING_ROOM,
     ): BrianVoiceRouteResult? {
         val command = matchCommand(transcript) ?: run {
             Log.d(TAG, "Command router: no matching action for '$transcript'")
             return null
         }
         Log.d(TAG, "Command router matched ${command.describe()} for transcript='$transcript'")
-        return executeCommand(context, command, transcript)
+        return executeCommand(context, command, transcript, defaultTvRoom)
     }
 
     private suspend fun executeCommand(
         context: Context,
         command: BrianVoiceCommand,
         transcript: String,
+        defaultTvRoom: TvRoom = TvRoom.LIVING_ROOM,
     ): BrianVoiceRouteResult {
         val appContext = context.applicationContext
         val normalized = normalizeTranscript(transcript)
-        Log.d(TAG, "Dispatching ${command.describe()} (intent=${command.intent}, normalized='$normalized')")
+        val targetTvRoom = detectExplicitTvRoom(transcript) ?: defaultTvRoom
+        val useBedroomFireTv = targetTvRoom == TvRoom.BEDROOM
+        Log.d(TAG, "Dispatching ${command.describe()} (intent=${command.intent}, room=$targetTvRoom, normalized='$normalized')")
 
         val routeResult = try {
             when (command) {
@@ -799,7 +925,23 @@ object BrianVoiceCommandRouter {
                 }
 
                 BrianVoiceCommand.Pause -> {
-                    if (CinemaModeManager.state.value.phase != CinemaPhase.INACTIVE) {
+                    if (useBedroomFireTv) {
+                        val result = FireTvAdbClient.sendKeyEvent(
+                            context = appContext,
+                            keyCode = FireTvAdbClient.KEYCODE_MEDIA_PLAY_PAUSE,
+                            label = "Play/Pause",
+                        )
+                        val message = result.fold(
+                            onSuccess = { it },
+                            onFailure = { it.message ?: "Failed to pause Bedroom Fire TV." },
+                        )
+                        BrianVoiceRouteResult(
+                            intent = command.intent,
+                            transcript = transcript,
+                            message = message,
+                            success = result.isSuccess,
+                        )
+                    } else if (CinemaModeManager.state.value.phase != CinemaPhase.INACTIVE) {
                         val summary = CinemaModeManager.toggleIntermission(appContext)
                         BrianVoiceRouteResult(
                             intent = command.intent,
@@ -835,12 +977,31 @@ object BrianVoiceCommandRouter {
                     executeNamedLight(appContext, command, transcript)
                 }
 
+                is BrianVoiceCommand.SpotlightScene -> {
+                    executeSpotlightScene(appContext, command, transcript)
+                }
+
+                is BrianVoiceCommand.BrothersScene -> {
+                    executeBrothersScene(appContext, command, transcript)
+                }
+
                 is BrianVoiceCommand.TvPower -> {
-                    val result = TvRemoteManager.sendTuyaIrTvPower(
-                        context = appContext,
-                        turnOn = command.turnOn,
-                    )
-                    val fallbackErr = if (command.turnOn) "Failed to turn on TV via Tuya IR." else "Failed to turn off TV via Tuya IR."
+                    val result = if (useBedroomFireTv) {
+                        FireTvAdbClient.sendPower(
+                            context = appContext,
+                            turnOn = command.turnOn,
+                        )
+                    } else {
+                        TvRemoteManager.sendTuyaIrTvPower(
+                            context = appContext,
+                            turnOn = command.turnOn,
+                        )
+                    }
+                    val fallbackErr = if (useBedroomFireTv) {
+                        if (command.turnOn) "Failed to wake Bedroom Fire TV." else "Failed to sleep Bedroom Fire TV."
+                    } else {
+                        if (command.turnOn) "Failed to turn on TV via Tuya IR." else "Failed to turn off TV via Tuya IR."
+                    }
                     val message = result.fold(
                         onSuccess = { it },
                         onFailure = { it.message ?: fallbackErr },
@@ -854,14 +1015,22 @@ object BrianVoiceCommandRouter {
                 }
 
                 is BrianVoiceCommand.TvChannelStep -> {
-                    val result = TvRemoteManager.sendTuyaIrTvChannel(
-                        context = appContext,
-                        up = command.up,
-                    )
                     val dirLabel = if (command.up) "up" else "down"
+                    val result = if (useBedroomFireTv) {
+                        FireTvAdbClient.sendKeyEvent(
+                            context = appContext,
+                            keyCode = if (command.up) FireTvAdbClient.KEYCODE_CHANNEL_UP else FireTvAdbClient.KEYCODE_CHANNEL_DOWN,
+                            label = if (command.up) "Channel Up" else "Channel Down",
+                        )
+                    } else {
+                        TvRemoteManager.sendTuyaIrTvChannel(
+                            context = appContext,
+                            up = command.up,
+                        )
+                    }
                     val message = result.fold(
                         onSuccess = { it },
-                        onFailure = { it.message ?: "Failed to send TV channel $dirLabel via Tuya IR." },
+                        onFailure = { it.message ?: "Failed to send TV channel $dirLabel." },
                     )
                     BrianVoiceRouteResult(
                         intent = command.intent,
@@ -894,12 +1063,22 @@ object BrianVoiceCommandRouter {
                     val key = if (command.up) AndroidTvKey.VolumeUp else AndroidTvKey.VolumeDown
                     val dirLabel = if (command.up) "Volume Up" else "Volume Down"
                     val label = if (command.steps > 1) "$dirLabel ×${command.steps}" else dirLabel
-                    val result = TvRemoteManager.sendKeysOnTv(
-                        context = appContext,
-                        keys = List(command.steps) { key },
-                        label = label,
-                        gapMs = 80L,
-                    )
+                    val result = if (useBedroomFireTv) {
+                        FireTvAdbClient.sendKeyEvents(
+                            context = appContext,
+                            keyCode = if (command.up) FireTvAdbClient.KEYCODE_VOLUME_UP else FireTvAdbClient.KEYCODE_VOLUME_DOWN,
+                            steps = command.steps,
+                            label = dirLabel,
+                            gapMs = 80L,
+                        )
+                    } else {
+                        TvRemoteManager.sendKeysOnTv(
+                            context = appContext,
+                            keys = List(command.steps) { key },
+                            label = label,
+                            gapMs = 80L,
+                        )
+                    }
                     val message = result.fold(
                         onSuccess = { it },
                         onFailure = { it.message ?: "Failed to send $label to TV." },
@@ -913,11 +1092,19 @@ object BrianVoiceCommandRouter {
                 }
 
                 BrianVoiceCommand.TvMute -> {
-                    val result = TvRemoteManager.sendKeyOnTv(
-                        context = appContext,
-                        key = AndroidTvKey.Mute,
-                        keyLabel = "Mute",
-                    )
+                    val result = if (useBedroomFireTv) {
+                        FireTvAdbClient.sendKeyEvent(
+                            context = appContext,
+                            keyCode = FireTvAdbClient.KEYCODE_VOLUME_MUTE,
+                            label = "Mute",
+                        )
+                    } else {
+                        TvRemoteManager.sendKeyOnTv(
+                            context = appContext,
+                            key = AndroidTvKey.Mute,
+                            keyLabel = "Mute",
+                        )
+                    }
                     val message = result.fold(
                         onSuccess = { it },
                         onFailure = { it.message ?: "Failed to mute TV." },
@@ -931,7 +1118,13 @@ object BrianVoiceCommandRouter {
                 }
 
                 is BrianVoiceCommand.TvNav -> {
-                    val result = if (command.key == AndroidTvKey.Guide || command.key == AndroidTvKey.Tv) {
+                    val result = if (useBedroomFireTv) {
+                        FireTvAdbClient.sendAndroidTvKey(
+                            context = appContext,
+                            key = command.key,
+                            label = command.label,
+                        )
+                    } else if (command.key == AndroidTvKey.Guide || command.key == AndroidTvKey.Tv) {
                         TvRemoteManager.openTvGuide(appContext)
                     } else {
                         TvRemoteManager.sendKeyOnTv(
@@ -953,12 +1146,20 @@ object BrianVoiceCommandRouter {
                 }
 
                 is BrianVoiceCommand.TvAppLaunch -> {
-                    val result = TvRemoteManager.launchOnTv(
-                        context = appContext,
-                        uri = command.launchTarget,
-                        appLabel = command.appLabel,
-                        ensureAwake = true,
-                    )
+                    val result = if (useBedroomFireTv) {
+                        FireTvAdbClient.launchApp(
+                            context = appContext,
+                            appNameOrPackage = command.appLabel,
+                            ensureAwake = true,
+                        )
+                    } else {
+                        TvRemoteManager.launchOnTv(
+                            context = appContext,
+                            uri = command.launchTarget,
+                            appLabel = command.appLabel,
+                            ensureAwake = true,
+                        )
+                    }
                     val message = result.fold(
                         onSuccess = { it },
                         onFailure = { it.message ?: "Failed to open ${command.appLabel} on TV." },
@@ -1749,6 +1950,85 @@ object BrianVoiceCommandRouter {
         }
     }
 
+    private suspend fun executeSpotlightScene(
+        appContext: Context,
+        command: BrianVoiceCommand.SpotlightScene,
+        transcript: String,
+    ): BrianVoiceRouteResult {
+        LightingSceneStore.ensureLoaded(appContext)
+        val synced = LightingSceneStore.syncedTuyaScenes.value
+        val dynamicOptions = LightingSceneStore.extractDynamicSpotlightColors(synced)
+        val normQuery = normalizeTranscript(command.colorQuery)
+        val normKey = LightingSceneStore.normalizeSpotlightColorKey(command.colorQuery)
+
+        val matchedDynamic = dynamicOptions.firstOrNull { opt ->
+            normalizeTranscript(opt.label) == normQuery ||
+                opt.colorKey == normKey ||
+                normalizeTranscript(opt.tuyaSceneName) == "spots $normQuery"
+        }
+
+        val outcome = if (matchedDynamic != null) {
+            LightingSceneStore.triggerDynamicSpotlightScene(appContext, matchedDynamic)
+        } else {
+            LightingSceneStore.triggerSpotlightColor(
+                context = appContext,
+                colorQuery = command.colorQuery,
+                preloadedScenes = synced.takeIf { it.isNotEmpty() },
+            )
+        }
+
+        return outcome.fold(
+            onSuccess = { msg ->
+                BrianVoiceRouteResult(
+                    intent = command.intent,
+                    transcript = transcript,
+                    message = msg,
+                    success = true,
+                )
+            },
+            onFailure = { err ->
+                BrianVoiceRouteResult(
+                    intent = command.intent,
+                    transcript = transcript,
+                    message = err.message ?: "Could not trigger spots '${command.colorQuery}'.",
+                    success = false,
+                )
+            },
+        )
+    }
+
+    private suspend fun executeBrothersScene(
+        appContext: Context,
+        command: BrianVoiceCommand.BrothersScene,
+        transcript: String,
+    ): BrianVoiceRouteResult {
+        LightingSceneStore.ensureLoaded(appContext)
+        val synced = LightingSceneStore.syncedTuyaScenes.value
+        val outcome = LightingSceneStore.triggerBrothersPreset(
+            context = appContext,
+            preset = command.preset,
+            preloadedScenes = synced.takeIf { it.isNotEmpty() },
+        )
+        return outcome.fold(
+            onSuccess = { msg ->
+                BrianVoiceRouteResult(
+                    intent = command.intent,
+                    transcript = transcript,
+                    message = msg,
+                    success = true,
+                )
+            },
+            onFailure = { err ->
+                BrianVoiceRouteResult(
+                    intent = command.intent,
+                    transcript = transcript,
+                    message = err.message ?: "Could not trigger Brothers ${command.preset.label}.",
+                    success = false,
+                )
+            },
+        )
+    }
+
     private suspend fun executeNamedLight(
         appContext: Context,
         command: BrianVoiceCommand.LightDevice,
@@ -1763,6 +2043,44 @@ object BrianVoiceCommandRouter {
                 message = "Neither Tuya nor Lepro+ lighting is configured.",
                 success = false,
             )
+        }
+
+        // Route "spots on" / "spots off" directly to the Tuya Tap-to-Run spotlight scene first
+        if (isSpotlightTargetName(command.targetName) && tuyaCreds.isConfigured) {
+            LightingSceneStore.ensureLoaded(appContext)
+            val preset = if (command.turnOn) SpotlightPreset.ON else SpotlightPreset.OFF
+            val spotResult = LightingSceneStore.triggerSpotlightPreset(
+                context = appContext,
+                preset = preset,
+                preloadedScenes = LightingSceneStore.syncedTuyaScenes.value.takeIf { it.isNotEmpty() },
+            )
+            if (spotResult.isSuccess) {
+                return BrianVoiceRouteResult(
+                    intent = command.intent,
+                    transcript = transcript,
+                    message = spotResult.getOrDefault("Spotlights → ${preset.label}."),
+                    success = true,
+                )
+            }
+        }
+
+        // Route "brothers on" / "brothers off" directly to the Tuya Tap-to-Run Brothers scene first
+        if (isBrothersTargetName(command.targetName) && tuyaCreds.isConfigured) {
+            LightingSceneStore.ensureLoaded(appContext)
+            val preset = if (command.turnOn) BrothersPreset.ON else BrothersPreset.OFF
+            val brothersResult = LightingSceneStore.triggerBrothersPreset(
+                context = appContext,
+                preset = preset,
+                preloadedScenes = LightingSceneStore.syncedTuyaScenes.value.takeIf { it.isNotEmpty() },
+            )
+            if (brothersResult.isSuccess) {
+                return BrianVoiceRouteResult(
+                    intent = command.intent,
+                    transcript = transcript,
+                    message = brothersResult.getOrDefault("Brothers → ${preset.label}."),
+                    success = true,
+                )
+            }
         }
 
         val actionWord = if (command.turnOn) "on" else "off"

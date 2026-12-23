@@ -22,10 +22,13 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
@@ -47,17 +50,21 @@ import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.compose.foundation.text.KeyboardOptions
 import com.example.aibutlerbrian.BuildConfig
-import com.example.aibutlerbrian.cinema.CinemaBangConfigCard
+import com.example.aibutlerbrian.androidtv.FireTvAdbClient
 import com.example.aibutlerbrian.lepro.LeproPrefs
+import com.example.aibutlerbrian.lighting.BrothersPreset
 import com.example.aibutlerbrian.lighting.LightingSceneStore
 import com.example.aibutlerbrian.lighting.SpotlightPreset
 import com.example.aibutlerbrian.macros.MacroPrefs
 import com.example.aibutlerbrian.tuya.TuyaPrefs
 import com.example.aibutlerbrian.tuya.TuyaScene
+import com.example.aibutlerbrian.tv.TvRoom
 import com.example.aibutlerbrian.ui.theme.BrianThemePreset
 import com.example.aibutlerbrian.ui.theme.BrianThemeStore
 import com.example.aibutlerbrian.ui.theme.ChampagneGold
@@ -72,9 +79,9 @@ import kotlinx.coroutines.launch
  * Tab 4: System — Consolidated Configuration & Developer Setup.
  * - Boardroom Demo Mode toggle (instant local lighting/TV simulation without network errors)
  * - Tuya Cloud, Lepro+ Cloud & Gemini Live API Settings
+ * - TV Settings (Living Room TCL TV + Bedroom Fire TV Stick ADB IP/Port)
+ * - Collapsible Tuya Spotlight & Brothers Scene ID Mappings
  * - Cinema Mode Macro setup (including "Open Lepro app on Cinema Mode" toggle)
- * - Cinema Bang LAN Device ID / Local Key / IP / Protocol config
- * - Collapsible Tuya Spotlight Scene ID Mapping (collapsed by default, toggled via Map (X/5))
  * - Appearance theme selector + shortcuts to Snapshots/Automations, Voice & Wake Word, and Personal Hubs
  */
 @Composable
@@ -92,6 +99,8 @@ internal fun SystemTabScreen(
     val livePreset by MacroPrefs.activePreset.collectAsState()
     val savedScenes by LightingSceneStore.scenes.collectAsState()
     val spotlightMappings by LightingSceneStore.spotlightMappings.collectAsState()
+    val brothersMappings by LightingSceneStore.brothersMappings.collectAsState()
+    val syncedTuyaScenes by LightingSceneStore.syncedTuyaScenes.collectAsState()
     val themePreset by BrianThemeStore.preset.collectAsState()
 
     val activePreset = if (demoState.enabled) demoState.activePreset else livePreset
@@ -102,11 +111,18 @@ internal fun SystemTabScreen(
     var liveVoiceConfig by remember { mutableStateOf(LiveVoicePrefs.load(context)) }
     var cinemaMacroConfig by remember { mutableStateOf(MacroPrefs.loadCinemaConfig(context)) }
     var tvGuideMapping by remember { mutableStateOf(loadTvGuideSceneMapping(context)) }
-    var discoveredTuyaScenes by remember { mutableStateOf<List<TuyaScene>>(emptyList()) }
+    val discoveredTuyaScenes = syncedTuyaScenes
+
+    val initialFireTv = remember { FireTvAdbClient.loadConfig(context) }
+    var bedroomIpInput by rememberSaveable { mutableStateOf(initialFireTv.host) }
+    var bedroomPortInput by rememberSaveable { mutableStateOf(initialFireTv.port.toString()) }
+    val livingRoomIp = remember { loadRoomHost(context, TvRoom.LIVING_ROOM) }
 
     var showSpotlightMapping by rememberSaveable { mutableStateOf(false) }
+    var showBrothersMapping by rememberSaveable { mutableStateOf(false) }
     var isSyncingTuyaScenes by remember { mutableStateOf(false) }
     var editingMappingPreset by remember { mutableStateOf<SpotlightPreset?>(null) }
+    var editingBrothersPreset by remember { mutableStateOf<BrothersPreset?>(null) }
     var editingTvGuideMapping by remember { mutableStateOf(false) }
 
     var showTuyaDialog by remember { mutableStateOf(false) }
@@ -131,15 +147,20 @@ internal fun SystemTabScreen(
             inlineError = null
             try {
                 val scenes = sharedTuyaClient.getUserScenes(tuyaCredentials)
-                discoveredTuyaScenes = scenes
-                val matched = LightingSceneStore.autoMatchSpotlightScenes(
+                LightingSceneStore.updateSyncedTuyaScenes(context, scenes)
+                val matchedSpots = LightingSceneStore.autoMatchSpotlightScenes(
+                    context = context,
+                    discoveredScenes = scenes,
+                    overwriteExisting = false,
+                )
+                val matchedBrothers = LightingSceneStore.autoMatchBrothersScenes(
                     context = context,
                     discoveredScenes = scenes,
                     overwriteExisting = false,
                 )
                 TvRemoteManager.autoMatchTvGuideScene(context, scenes, overwriteExisting = false)
                 tvGuideMapping = loadTvGuideSceneMapping(context)
-                statusBanner = "Synced ${scenes.size} Tuya Tap-to-Run scenes ($matched spotlight preset(s) auto-mapped)."
+                statusBanner = "Synced ${scenes.size} Tuya scenes ($matchedSpots spot, $matchedBrothers Brothers auto-mapped)."
             } catch (e: Exception) {
                 inlineError = formatTuyaError("Sync Tuya Scenes", e)
             } finally {
@@ -149,6 +170,7 @@ internal fun SystemTabScreen(
     }
 
     val mappedCount = SpotlightPreset.entries.count { spotlightMappings[it.key]?.isMapped == true }
+    val brothersMappedCount = BrothersPreset.entries.count { brothersMappings[it.key]?.isMapped == true }
 
     Column(modifier = modifier.fillMaxSize()) {
         AmbientAuraHeader(
@@ -253,7 +275,7 @@ internal fun SystemTabScreen(
                                 )
                             }
                             Text(
-                                text = "Simulates instant lighting, IR spotlight, Cinema Bang, and TV responses locally without network errors.",
+                                text = "Simulates instant lighting, IR spotlight, Brothers, and TV responses locally without network errors.",
                                 style = MaterialTheme.typography.bodySmall,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                             )
@@ -336,7 +358,112 @@ internal fun SystemTabScreen(
                 }
             }
 
-            // 3. Collapsible Tuya Spotlight Scene ID Mapping (collapsed by default, toggled by Map (5/5))
+            // 2b. TV Settings (Living Room TCL TV & Bedroom Fire TV Stick ADB)
+            item(key = "sys_tv_settings_card") {
+                Surface(
+                    modifier = Modifier.fillMaxWidth(),
+                    shape = RoundedCornerShape(20.dp),
+                    color = ObsidianSurface,
+                    border = BorderStroke(1.dp, ObsidianHairline),
+                ) {
+                    Column(
+                        modifier = Modifier.padding(14.dp),
+                        verticalArrangement = Arrangement.spacedBy(10.dp),
+                    ) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                        ) {
+                            Text(
+                                text = "TV Settings",
+                                style = MaterialTheme.typography.titleSmall,
+                                fontWeight = FontWeight.Bold,
+                                color = MaterialTheme.colorScheme.onSurface,
+                            )
+                            Text(
+                                text = "Living Room: $livingRoomIp",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                        }
+
+                        HorizontalDivider(color = ObsidianHairline)
+
+                        Text(
+                            text = "Bedroom TV (Fire Stick)",
+                            style = MaterialTheme.typography.bodyMedium,
+                            fontWeight = FontWeight.SemiBold,
+                            color = ChampagneGold,
+                        )
+                        Text(
+                            text = "ADB over Wi-Fi for D-Pad, volume, HDMI-CEC Wake/Sleep & Fire OS apps.",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            OutlinedTextField(
+                                value = bedroomIpInput,
+                                onValueChange = { bedroomIpInput = it },
+                                label = { Text("IP Address", fontSize = 11.sp) },
+                                singleLine = true,
+                                modifier = Modifier.weight(1.45f),
+                                shape = RoundedCornerShape(12.dp),
+                            )
+                            OutlinedTextField(
+                                value = bedroomPortInput,
+                                onValueChange = { raw -> bedroomPortInput = raw.filter { it.isDigit() }.take(5) },
+                                label = { Text("ADB Port", fontSize = 11.sp) },
+                                singleLine = true,
+                                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                                modifier = Modifier.weight(0.85f),
+                                shape = RoundedCornerShape(12.dp),
+                            )
+                        }
+
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.End,
+                        ) {
+                            Button(
+                                onClick = {
+                                    haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                    val cleanHost = bedroomIpInput.trim().ifBlank { DEFAULT_BEDROOM_FIRE_TV_IP }
+                                    val cleanPort = bedroomPortInput.trim().toIntOrNull()?.coerceIn(1, 65535)
+                                        ?: DEFAULT_BEDROOM_FIRE_TV_PORT
+                                    bedroomIpInput = cleanHost
+                                    bedroomPortInput = cleanPort.toString()
+                                    saveRoomHost(context, TvRoom.BEDROOM, cleanHost)
+                                    saveBedroomAdbPort(context, cleanPort)
+                                    FireTvAdbClient.resetClient()
+                                    statusBanner = "Saved Bedroom Fire TV ($cleanHost:$cleanPort)."
+                                },
+                                shape = RoundedCornerShape(12.dp),
+                                colors = ButtonDefaults.buttonColors(
+                                    containerColor = ChampagneGold,
+                                    contentColor = ObsidianBg,
+                                ),
+                                contentPadding = PaddingValues(horizontal = 16.dp, vertical = 9.dp),
+                            ) {
+                                Text(
+                                    text = "Save Bedroom TV",
+                                    fontSize = 12.sp,
+                                    fontWeight = FontWeight.Bold,
+                                    softWrap = false,
+                                    maxLines = 1,
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+
+            // 3. Collapsible Tuya Spotlight Scene ID Mapping (collapsed by default, includes spots on)
             item(key = "sys_spotlight_mapping_card") {
                 Surface(
                     modifier = Modifier.fillMaxWidth(),
@@ -418,7 +545,7 @@ internal fun SystemTabScreen(
                                 ),
                             ) {
                                 Text(
-                                    text = if (showSpotlightMapping) "Hide Map" else "Map ($mappedCount/5)",
+                                    text = if (showSpotlightMapping) "Hide Map" else "Map ($mappedCount/${SpotlightPreset.entries.size})",
                                     modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp),
                                     fontSize = 12.sp,
                                     fontWeight = FontWeight.Bold,
@@ -521,6 +648,113 @@ internal fun SystemTabScreen(
                 }
             }
 
+            // 3b. Collapsible Tuya Brothers Scene ID Mapping (On, Off, Day, Night, Colour+)
+            item(key = "sys_brothers_mapping_card") {
+                Surface(
+                    modifier = Modifier.fillMaxWidth(),
+                    shape = RoundedCornerShape(20.dp),
+                    color = ObsidianSurface,
+                    border = BorderStroke(1.dp, ObsidianHairline),
+                ) {
+                    Column(
+                        modifier = Modifier.padding(14.dp),
+                        verticalArrangement = Arrangement.spacedBy(10.dp),
+                    ) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                        ) {
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    text = "Tuya Brothers Scene ID Mapping",
+                                    style = MaterialTheme.typography.titleSmall,
+                                    fontWeight = FontWeight.Bold,
+                                    color = MaterialTheme.colorScheme.onSurface,
+                                )
+                                Text(
+                                    text = "On, Off, Day, Night & Colour+ Tap-to-Run IDs",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                )
+                            }
+                            Surface(
+                                onClick = {
+                                    haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                    showBrothersMapping = !showBrothersMapping
+                                },
+                                shape = RoundedCornerShape(12.dp),
+                                color = if (showBrothersMapping) ChampagneGold else ObsidianSurfaceElevated,
+                                border = BorderStroke(
+                                    1.dp,
+                                    if (showBrothersMapping) ChampagneGold else ChampagneGold.copy(alpha = 0.55f),
+                                ),
+                            ) {
+                                Text(
+                                    text = if (showBrothersMapping) "Hide Map" else "Map ($brothersMappedCount/${BrothersPreset.entries.size})",
+                                    modifier = Modifier.padding(horizontal = 14.dp, vertical = 9.dp),
+                                    fontSize = 12.sp,
+                                    fontWeight = FontWeight.Bold,
+                                    color = if (showBrothersMapping) ObsidianBg else ChampagneGold,
+                                    softWrap = false,
+                                    maxLines = 1,
+                                )
+                            }
+                        }
+
+                        AnimatedVisibility(visible = showBrothersMapping) {
+                            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                                HorizontalDivider(color = ObsidianHairline)
+                                BrothersPreset.entries.forEach { preset ->
+                                    val mapping = brothersMappings[preset.key]
+                                    Row(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .clip(RoundedCornerShape(10.dp))
+                                            .clickable { editingBrothersPreset = preset }
+                                            .padding(horizontal = 6.dp, vertical = 6.dp),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                                    ) {
+                                        Box(
+                                            modifier = Modifier
+                                                .size(12.dp)
+                                                .clip(CircleShape)
+                                                .background(Color(preset.swatchHex)),
+                                        )
+                                        Column(modifier = Modifier.weight(1f)) {
+                                            Text(
+                                                text = "Brothers ${preset.label}",
+                                                style = MaterialTheme.typography.bodyMedium,
+                                                fontWeight = FontWeight.SemiBold,
+                                            )
+                                            Text(
+                                                text = if (mapping != null && mapping.isMapped) {
+                                                    val label = mapping.tuyaSceneName.ifBlank { mapping.tuyaSceneId }
+                                                    "$label (${mapping.tuyaSceneId.take(12)})"
+                                                } else {
+                                                    "Not mapped — ${preset.sceneHint}"
+                                                },
+                                                style = MaterialTheme.typography.labelSmall,
+                                                color = if (mapping?.isMapped == true) ChampagneGold else MaterialTheme.colorScheme.onSurfaceVariant,
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis,
+                                            )
+                                        }
+                                        Text(
+                                            text = "Edit ›",
+                                            style = MaterialTheme.typography.labelMedium,
+                                            color = ChampagneGold,
+                                            fontWeight = FontWeight.SemiBold,
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+
             // 4. Cinema Mode Macro Setup (includes "Open Lepro app on Cinema Mode" toggle)
             item(key = "sys_cinema_macro_card") {
                 CinemaMacroSetupCard(
@@ -533,14 +767,7 @@ internal fun SystemTabScreen(
                 )
             }
 
-            // 5. Cinema Bang LAN Configuration (Device ID, Local Key, Local IP, Scan LAN, Protocol, Bass Meter)
-            item(key = "sys_cinema_bang_card") {
-                CinemaBangConfigCard(
-                    onStatusMessage = { msg -> statusBanner = msg },
-                )
-            }
-
-            // 6. Theme Selector
+            // 5. Theme Selector
             item(key = "sys_theme_card") {
                 Surface(
                     modifier = Modifier.fillMaxWidth(),
@@ -714,6 +941,31 @@ internal fun SystemTabScreen(
                     "Mapped Spotlights ${preset.label} → ${sceneName.ifBlank { sceneId }}."
                 }
                 editingMappingPreset = null
+            },
+        )
+    }
+
+    editingBrothersPreset?.let { preset ->
+        val currentMapping = brothersMappings[preset.key]
+        TuyaSceneMappingEditorDialog(
+            title = "Map Brothers ${preset.label}",
+            namePlaceholder = preset.sceneHint,
+            initialHomeId = currentMapping?.tuyaHomeId.orEmpty(),
+            initialSceneId = currentMapping?.tuyaSceneId.orEmpty(),
+            initialSceneName = currentMapping?.tuyaSceneName.orEmpty(),
+            isCurrentlyMapped = currentMapping?.isMapped == true,
+            discoveredScenes = discoveredTuyaScenes,
+            isSyncingScenes = isSyncingTuyaScenes,
+            onSyncScenes = ::syncTuyaScenes,
+            onDismiss = { editingBrothersPreset = null },
+            onSave = { homeId, sceneId, sceneName ->
+                LightingSceneStore.saveBrothersMapping(context, preset, homeId, sceneId, sceneName)
+                statusBanner = if (sceneId.isBlank()) {
+                    "Cleared mapping for Brothers ${preset.label}."
+                } else {
+                    "Mapped Brothers ${preset.label} → ${sceneName.ifBlank { sceneId }}."
+                }
+                editingBrothersPreset = null
             },
         )
     }

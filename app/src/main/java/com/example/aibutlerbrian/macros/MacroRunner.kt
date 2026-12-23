@@ -8,8 +8,6 @@ import android.os.Build
 import android.util.Log
 import androidx.core.content.edit
 import com.example.aibutlerbrian.androidtv.AndroidTvKey
-import com.example.aibutlerbrian.cinema.CinemaBangPrefs
-import com.example.aibutlerbrian.cinema.CinemaBangService
 import com.example.aibutlerbrian.cinema.CinemaPrefs
 import com.example.aibutlerbrian.lepro.LeproCloudClient
 import com.example.aibutlerbrian.lepro.LeproDevice
@@ -392,19 +390,7 @@ object MacroRunner {
             if (tvStep.first) anySuccess = true
             if (tvStep.second.isNotBlank()) steps.add(tvStep.second)
 
-            // Step 4: Optional auto-start Cinema Bang local impact-flash mode
-            val bangConfig = CinemaBangPrefs.loadConfig(appContext)
-            if (bangConfig.autoStartWithCinemaMode && bangConfig.hasLanTarget) {
-                val started = CinemaBangService.start(appContext)
-                if (started) {
-                    anySuccess = true
-                    steps.add("Cinema Bang live")
-                } else {
-                    steps.add("Cinema Bang needs mic permission")
-                }
-            }
-
-            // Step 5: Auto-launch Lepro app at the end of Cinema Mode (if enabled)
+            // Step 4: Auto-launch Lepro app at the end of Cinema Mode (if enabled)
             if (macroConfig.openLeproApp) {
                 val leproLaunch = launchLeproApp(context)
                 if (leproLaunch.launched) {
@@ -441,12 +427,8 @@ object MacroRunner {
             val steps = mutableListOf<String>()
             var anySuccess = false
 
-            // Step 0: Clear active genre preset & stop Cinema Bang local impact-flash listener if running
+            // Step 0: Clear active genre preset
             MacroPrefs.saveActivePreset(appContext, null)
-            if (CinemaBangService.state.value.isRunning) {
-                CinemaBangService.stop(appContext)
-                steps.add("Cinema Bang off")
-            }
 
             // Step 1 & 2: All smart bulbs off + IR Spotlights Off Tap-to-Run scene
             val lightsOff = executeAllLightsOffUnlocked(appContext)
@@ -476,7 +458,7 @@ object MacroRunner {
     /**
      * Runs a Cinema Mode genre preset (Horror -> Red, Docs -> Blue, Wildlife -> Green):
      * 1. Records the active preset with Big Lamp designated as flash target (`big_lamp`) and
-     *    Little Lamp static (`littleLampFlashAutoStart = false`), stopping Cinema Bang on Little Lamp if active.
+     *    Little Lamp static (`littleLampFlashAutoStart = false`).
      * 2. Applies the preset's colour across all four targets: Big (`big lamp`), Little (`little lamp`),
      *    Spots (`spotlights`), and Brothers (`brothers`), gracefully skipping any unmapped or offline target.
      * 3. Auto-launches the installed "Lepro" app if "Open Lepro app on Cinema Mode" is enabled.
@@ -489,11 +471,6 @@ object MacroRunner {
         LightingSceneStore.ensureLoaded(appContext)
         val macroConfig = MacroPrefs.loadCinemaConfig(appContext)
         MacroPrefs.saveActivePreset(appContext, preset)
-
-        // Keep Little Lamp on its static preset colour unless explicitly overridden
-        if (!preset.littleLampFlashAutoStart && CinemaBangService.state.value.isRunning) {
-            CinemaBangService.stop(appContext)
-        }
 
         withContext(Dispatchers.IO) {
             val steps = mutableListOf<String>()

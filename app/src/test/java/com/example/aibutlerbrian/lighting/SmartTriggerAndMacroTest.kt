@@ -1,6 +1,5 @@
 package com.example.aibutlerbrian.lighting
 
-import com.example.aibutlerbrian.cinema.CinemaBangConfig
 import com.example.aibutlerbrian.macros.CinemaMacroConfig
 import com.example.aibutlerbrian.macros.CinemaPreset
 import com.example.aibutlerbrian.macros.CinemaPresetLightTarget
@@ -144,7 +143,6 @@ class SmartTriggerAndMacroTest {
             assertTrue(preset.bigLampFlashEnabled)
             assertFalse(preset.littleLampFlashAutoStart)
         }
-        assertFalse(CinemaBangConfig().autoStartWithCinemaMode)
     }
 
     @Test

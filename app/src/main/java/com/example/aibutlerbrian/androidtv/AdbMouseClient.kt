@@ -159,19 +159,22 @@ class AdbMouseClient(
         return execShell("input swipe $cx $startY $cx $endY 180")
     }
 
-    suspend fun execShell(command: String): Result<Unit> = withContext(Dispatchers.IO) {
+    suspend fun execShell(command: String): Result<Unit> =
+        execShellWithOutput(command).map { Unit }
+
+    suspend fun execShellWithOutput(command: String): Result<String> = withContext(Dispatchers.IO) {
         ioMutex.withLock {
             try {
                 ensureConnectedLocked()
-                runShellStreamLocked(command)
-                Result.success(Unit)
+                val out = runShellStreamLocked(command)
+                Result.success(out)
             } catch (firstErr: Exception) {
                 // Socket may have gone stale; attempt one clean reconnect and retry.
                 closeSocketLocked()
                 try {
                     ensureConnectedLocked()
-                    runShellStreamLocked(command)
-                    Result.success(Unit)
+                    val out = runShellStreamLocked(command)
+                    Result.success(out)
                 } catch (retryErr: Exception) {
                     closeSocketLocked()
                     val msg = retryErr.message ?: firstErr.message ?: "ADB command failed"
@@ -259,7 +262,7 @@ class AdbMouseClient(
         }
     }
 
-    private fun runShellStreamLocked(command: String) {
+    private fun runShellStreamLocked(command: String): String {
         val localId = nextStreamId.getAndIncrement()
         val dest = "shell:$command\u0000".toByteArray(Charsets.UTF_8)
         writePacketLocked(
@@ -270,6 +273,7 @@ class AdbMouseClient(
         )
 
         var remoteId = 0
+        val outputBuilder = StringBuilder()
         val deadline = System.currentTimeMillis() + COMMAND_TIMEOUT_MS
         while (System.currentTimeMillis() < deadline) {
             val packet = readPacketLocked()
@@ -283,6 +287,9 @@ class AdbMouseClient(
                 A_WRTE -> {
                     if (packet.arg1 == localId) {
                         remoteId = packet.arg0
+                        if (packet.payload.isNotEmpty() && outputBuilder.length < 8_192) {
+                            outputBuilder.append(String(packet.payload, Charsets.UTF_8))
+                        }
                         writePacketLocked(
                             command = A_OKAY,
                             arg0 = localId,
@@ -305,11 +312,12 @@ class AdbMouseClient(
                                 )
                             }
                         }
-                        return
+                        return outputBuilder.toString().trim()
                     }
                 }
             }
         }
+        return outputBuilder.toString().trim()
     }
 
     private data class AdbPacket(

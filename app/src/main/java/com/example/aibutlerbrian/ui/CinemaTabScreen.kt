@@ -1,11 +1,6 @@
 package com.example.aibutlerbrian.ui
 
-import android.Manifest
 import android.content.Intent
-import android.content.pm.PackageManager
-import android.widget.Toast
-import androidx.activity.compose.rememberLauncherForActivityResult
-import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.spring
@@ -59,16 +54,14 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import androidx.core.content.ContextCompat
+import com.example.aibutlerbrian.androidtv.AdbMouseState
 import com.example.aibutlerbrian.androidtv.AndroidTvKey
 import com.example.aibutlerbrian.androidtv.AndroidTvState
-import com.example.aibutlerbrian.cinema.CinemaBangAccent
-import com.example.aibutlerbrian.cinema.CinemaBangPrefs
-import com.example.aibutlerbrian.cinema.CinemaBangService
+import com.example.aibutlerbrian.androidtv.FireTvAdbClient
 import com.example.aibutlerbrian.macros.CinemaPreset
 import com.example.aibutlerbrian.macros.DrumAndBassController
 import com.example.aibutlerbrian.macros.MacroPrefs
-import com.example.aibutlerbrian.tuya.TuyaLocalClient
+import com.example.aibutlerbrian.tv.TvRoom
 import com.example.aibutlerbrian.ui.theme.ChampagneGold
 import com.example.aibutlerbrian.ui.theme.ObsidianBg
 import com.example.aibutlerbrian.ui.theme.ObsidianHairline
@@ -107,9 +100,10 @@ private val ukStreamingTiles = listOf(
 
 /**
  * Tab 2: Cinema — Unified Entertainment Deck.
+ * - Living Room | Bedroom TV target switcher (TCL Android TV vs Bedroom Fire TV Stick)
  * - Unified TV Concierge input (routes voice/text queries to TV, streaming & genre presets)
- * - Cinema Bang toggle with animated audio-pulse indicator when active
- * - UK Streaming app quick-launch grid (TCL TV / Phone toggle)
+ * - Drum & Bass party button
+ * - UK Streaming app quick-launch grid (Active TV / Phone toggle)
  * - Clean TV / soundbar remote controls (+ Full Remote sheet access for pairing/ADB mouse)
  */
 @Composable
@@ -125,18 +119,25 @@ internal fun CinemaTabScreen(
 
     val demoState by BoardroomDemoStore.state.collectAsState()
     val livePreset by MacroPrefs.activePreset.collectAsState()
-    val cinemaBangState by CinemaBangService.state.collectAsState()
     val partyState by DrumAndBassController.state.collectAsState()
 
     val activePreset = if (demoState.enabled) demoState.activePreset else livePreset
-    val bangRunning = if (demoState.enabled) demoState.cinemaBangActive else cinemaBangState.isRunning
-    val bangFlashes = if (demoState.enabled) demoState.cinemaBangFlashCount else cinemaBangState.flashCount
     val auraColor = rememberAnimatedAuraColor(activePreset)
+
+    var selectedRoomName by rememberSaveable { mutableStateOf(loadSelectedTvRoom(context).name) }
+    val selectedRoom = TvRoom.entries.firstOrNull { it.name == selectedRoomName } ?: TvRoom.LIVING_ROOM
+    val isBedroom = selectedRoom == TvRoom.BEDROOM
 
     val remote = remember { TvRemoteManager.activeRemoteOrDefault(context) }
     val tvState by (remote?.state?.collectAsState()
         ?: remember { mutableStateOf<AndroidTvState>(AndroidTvState.Idle) })
     val tvHost = remote?.device?.host ?: DEFAULT_LIVING_ROOM_IP
+
+    val fireTvConfig = remember(selectedRoomName) { FireTvAdbClient.loadConfig(context) }
+    val fireTvClient = remember(fireTvConfig.host, fireTvConfig.port) {
+        FireTvAdbClient.getOrCreateClient(context, fireTvConfig.host, fireTvConfig.port)
+    }
+    val fireTvState by fireTvClient.state.collectAsState()
 
     var conciergeInput by rememberSaveable { mutableStateOf("") }
     var isRunningConcierge by remember { mutableStateOf(false) }
@@ -145,51 +146,28 @@ internal fun CinemaTabScreen(
     var statusMessage by remember { mutableStateOf<String?>(null) }
     var errorMessage by remember { mutableStateOf<String?>(null) }
 
-    val micPermissionLauncher = rememberLauncherForActivityResult(
-        contract = ActivityResultContracts.RequestPermission(),
-    ) { granted ->
-        if (granted) {
-            CinemaBangService.start(context)
-            statusMessage = "Cinema Bang armed — listening for sub-bass impacts."
-        } else {
-            errorMessage = "Microphone permission is required for Cinema Bang."
-        }
-    }
-
-    LaunchedEffect(remote) {
-        if (!demoState.enabled && remote != null && remote.isPaired && remote.state.value is AndroidTvState.Idle) {
+    LaunchedEffect(remote, selectedRoom) {
+        if (!demoState.enabled &&
+            selectedRoom == TvRoom.LIVING_ROOM &&
+            remote != null &&
+            remote.isPaired &&
+            remote.state.value is AndroidTvState.Idle
+        ) {
             remote.connect()
         }
     }
 
-    fun toggleCinemaBang() {
-        haptics.performHapticFeedback(HapticFeedbackType.LongPress)
+    fun selectTvRoom(room: TvRoom) {
+        if (selectedRoom == room) return
+        haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+        selectedRoomName = room.name
+        saveSelectedTvRoom(context, room)
         errorMessage = null
-        if (demoState.enabled) {
-            statusMessage = BoardroomDemoStore.toggleCinemaBang()
-            return
+        statusMessage = if (room == TvRoom.BEDROOM) {
+            "Switched TV target to Bedroom Fire TV (${fireTvConfig.endpointLabel})."
+        } else {
+            "Switched TV target to Living Room TCL TV ($tvHost)."
         }
-        if (cinemaBangState.isRunning) {
-            CinemaBangService.stop(context)
-            statusMessage = "Cinema Bang stopped."
-            return
-        }
-        val bangConfig = CinemaBangPrefs.loadConfig(context)
-        val validationError = TuyaLocalClient.validateConfig(bangConfig)
-        if (validationError != null) {
-            errorMessage = "$validationError Open System → Cinema Bang to scan LAN."
-            return
-        }
-        val hasMic = ContextCompat.checkSelfPermission(
-            context,
-            Manifest.permission.RECORD_AUDIO,
-        ) == PackageManager.PERMISSION_GRANTED
-        if (!hasMic) {
-            micPermissionLauncher.launch(Manifest.permission.RECORD_AUDIO)
-            return
-        }
-        CinemaBangService.start(context)
-        statusMessage = "Cinema Bang armed on ${bangConfig.localIp}."
     }
 
     fun runConciergeQuery(rawQuery: String) {
@@ -204,10 +182,11 @@ internal fun CinemaTabScreen(
                 return
             }
             val lower = query.lowercase()
+            val roomLabel = if (isBedroom) "Bedroom Fire TV" else "Living Room TV"
             statusMessage = when {
                 lower.contains("cinema") -> BoardroomDemoStore.applyCinemaMode()
                 lower.contains("goodnight") -> BoardroomDemoStore.applyGoodnight()
-                else -> BoardroomDemoStore.recordTvAction("Demo Concierge: Executed “$query” on Living Room TV.")
+                else -> BoardroomDemoStore.recordTvAction("Demo Concierge: Executed “$query” on $roomLabel.")
             }
             conciergeInput = ""
             return
@@ -216,7 +195,11 @@ internal fun CinemaTabScreen(
         scope.launch {
             isRunningConcierge = true
             try {
-                val res = BrianVoiceCommandRouter.route(context, query)
+                val res = BrianVoiceCommandRouter.route(
+                    context = context,
+                    transcript = query,
+                    defaultTvRoom = selectedRoom,
+                )
                 if (res != null) {
                     if (res.success) {
                         statusMessage = res.message
@@ -225,7 +208,7 @@ internal fun CinemaTabScreen(
                         errorMessage = res.message
                     }
                 } else {
-                    errorMessage = "Concierge didn't match “$query”. Try “Open BBC iPlayer”, “TV Guide”, “Volume down 3”, or “Jungle lighting”."
+                    errorMessage = "Concierge didn't match “$query”. Try “Open Netflix”, “TV Guide”, “Volume down 3”, or “Jungle lighting”."
                 }
             } catch (e: Exception) {
                 errorMessage = e.message ?: "Concierge command failed."
@@ -239,7 +222,11 @@ internal fun CinemaTabScreen(
         haptics.performHapticFeedback(HapticFeedbackType.LongPress)
         errorMessage = null
         if (demoState.enabled) {
-            val dest = if (targetOnTv) "Living Room TV" else "This Phone"
+            val dest = when {
+                !targetOnTv -> "This Phone"
+                isBedroom -> "Bedroom Fire TV (${fireTvConfig.endpointLabel})"
+                else -> "Living Room TV"
+            }
             statusMessage = BoardroomDemoStore.recordTvAction("Demo: Launched ${tile.label} on $dest.")
             return
         }
@@ -262,14 +249,26 @@ internal fun CinemaTabScreen(
         if (launchingAppId != null) return
         scope.launch {
             launchingAppId = tile.id
-            statusMessage = "Waking TV & launching ${tile.label}…"
+            statusMessage = if (isBedroom) {
+                "Launching ${tile.label} on Bedroom Fire TV…"
+            } else {
+                "Waking TV & launching ${tile.label}…"
+            }
             try {
-                val result = TvRemoteManager.launchOnTv(
-                    context = context,
-                    uri = tile.tvDeepLink,
-                    appLabel = tile.label,
-                    ensureAwake = true,
-                )
+                val result = if (isBedroom) {
+                    FireTvAdbClient.launchApp(
+                        context = context,
+                        appNameOrPackage = tile.id,
+                        ensureAwake = true,
+                    )
+                } else {
+                    TvRemoteManager.launchOnTv(
+                        context = context,
+                        uri = tile.tvDeepLink,
+                        appLabel = tile.label,
+                        ensureAwake = true,
+                    )
+                }
                 result.onSuccess { statusMessage = it }
                     .onFailure { errorMessage = it.message ?: "Could not launch ${tile.label}." }
             } finally {
@@ -282,17 +281,53 @@ internal fun CinemaTabScreen(
         haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
         errorMessage = null
         if (demoState.enabled) {
-            statusMessage = BoardroomDemoStore.recordTvAction("Demo Remote: Sent $label to Living Room TV.")
+            val targetName = if (isBedroom) "Bedroom Fire TV" else "Living Room TV"
+            statusMessage = BoardroomDemoStore.recordTvAction("Demo Remote: Sent $label to $targetName.")
             return
         }
         scope.launch {
-            val res = TvRemoteManager.sendKeyOnTv(context, key, label)
+            val res = if (isBedroom) {
+                FireTvAdbClient.sendAndroidTvKey(context, key, label)
+            } else {
+                TvRemoteManager.sendKeyOnTv(context, key, label)
+            }
             res.onSuccess { statusMessage = it }
                 .onFailure { errorMessage = it.message ?: "Could not send $label." }
         }
     }
 
+    fun sendBedroomPower(turnOn: Boolean) {
+        haptics.performHapticFeedback(HapticFeedbackType.LongPress)
+        errorMessage = null
+        if (demoState.enabled) {
+            statusMessage = BoardroomDemoStore.recordTvAction(
+                if (turnOn) "Demo Remote: Woke Bedroom Fire TV (HDMI-CEC On)."
+                else "Demo Remote: Put Bedroom Fire TV to Sleep (HDMI-CEC Off)."
+            )
+            return
+        }
+        scope.launch {
+            val res = FireTvAdbClient.sendPower(context, turnOn = turnOn)
+            res.onSuccess { statusMessage = it }
+                .onFailure { errorMessage = it.message ?: "Bedroom Fire TV power command failed." }
+        }
+    }
+
     fun sendPower() {
+        if (isBedroom) {
+            haptics.performHapticFeedback(HapticFeedbackType.LongPress)
+            errorMessage = null
+            if (demoState.enabled) {
+                statusMessage = BoardroomDemoStore.recordTvAction("Demo Remote: Toggled Bedroom Fire TV Power.")
+                return
+            }
+            scope.launch {
+                val res = FireTvAdbClient.togglePower(context)
+                res.onSuccess { statusMessage = it }
+                    .onFailure { errorMessage = it.message ?: "Bedroom Fire TV power command failed." }
+            }
+            return
+        }
         haptics.performHapticFeedback(HapticFeedbackType.LongPress)
         errorMessage = null
         if (demoState.enabled) {
@@ -324,18 +359,35 @@ internal fun CinemaTabScreen(
         haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
         errorMessage = null
         if (demoState.enabled) {
-            statusMessage = BoardroomDemoStore.recordTvAction("Demo Remote: Channel ${if (up) "Up" else "Down"}.")
+            val targetName = if (isBedroom) "Bedroom Fire TV" else "Living Room TV"
+            statusMessage = BoardroomDemoStore.recordTvAction("Demo Remote: $targetName Channel ${if (up) "Up" else "Down"}.")
             return
         }
         scope.launch {
-            val res = TvRemoteManager.sendChannelStepOnTv(context, up = up)
+            val res = if (isBedroom) {
+                FireTvAdbClient.sendKeyEvent(
+                    context = context,
+                    keyCode = if (up) FireTvAdbClient.KEYCODE_CHANNEL_UP else FireTvAdbClient.KEYCODE_CHANNEL_DOWN,
+                    label = if (up) "Channel Up" else "Channel Down",
+                )
+            } else {
+                TvRemoteManager.sendChannelStepOnTv(context, up = up)
+            }
             res.onSuccess { statusMessage = it }
                 .onFailure { errorMessage = it.message ?: "Channel command failed." }
         }
     }
 
     val tvHeaderStatus = if (demoState.enabled) {
-        demoState.lastTvStatus
+        if (isBedroom) "Bedroom Fire TV • Ready (${fireTvConfig.endpointLabel}) • Demo" else demoState.lastTvStatus
+    } else if (isBedroom) {
+        when (val st = fireTvState) {
+            is AdbMouseState.Connected -> "Bedroom Fire TV • ADB Connected (${st.host}:${st.port})"
+            is AdbMouseState.Connecting -> "Connecting to Bedroom Fire TV (${st.host}:${st.port})…"
+            is AdbMouseState.AwaitingAuthorization -> "Authorize ADB prompt on Bedroom TV (${st.host})"
+            is AdbMouseState.Error -> "Bedroom Fire TV: ${st.message}"
+            AdbMouseState.Disconnected -> "Bedroom Fire TV • Ready (${fireTvConfig.endpointLabel})"
+        }
     } else {
         when (val st = tvState) {
             is AndroidTvState.Active -> "Living Room TV • Connected ($tvHost)"
@@ -417,6 +469,67 @@ internal fun CinemaTabScreen(
                                 maxLines = 2,
                                 overflow = TextOverflow.Ellipsis,
                             )
+                        }
+                    }
+                }
+            }
+
+            // 0. Segmented TV Target Switcher: Living Room | Bedroom
+            item(key = "tv_room_switcher_pill") {
+                Surface(
+                    modifier = Modifier.fillMaxWidth(),
+                    shape = RoundedCornerShape(999.dp),
+                    color = ObsidianSurface,
+                    border = BorderStroke(1.dp, ObsidianHairline),
+                ) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(4.dp),
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    ) {
+                        listOf(
+                            TvRoom.LIVING_ROOM to "Living Room",
+                            TvRoom.BEDROOM to "Bedroom",
+                        ).forEach { (room, label) ->
+                            val isSelected = selectedRoom == room
+                            val pillBg by animateColorAsState(
+                                targetValue = if (isSelected) ChampagneGold else Color.Transparent,
+                                animationSpec = spring(dampingRatio = Spring.DampingRatioMediumBouncy),
+                                label = "tvRoomPillBg_${room.name}",
+                            )
+                            Surface(
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .clip(RoundedCornerShape(999.dp))
+                                    .clickable { selectTvRoom(room) },
+                                shape = RoundedCornerShape(999.dp),
+                                color = pillBg,
+                            ) {
+                                Column(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .padding(vertical = 9.dp, horizontal = 8.dp),
+                                    horizontalAlignment = Alignment.CenterHorizontally,
+                                ) {
+                                    Text(
+                                        text = label,
+                                        style = MaterialTheme.typography.labelLarge,
+                                        fontWeight = if (isSelected) FontWeight.Bold else FontWeight.SemiBold,
+                                        color = if (isSelected) ObsidianBg else MaterialTheme.colorScheme.onSurface,
+                                        softWrap = false,
+                                        maxLines = 1,
+                                    )
+                                    Text(
+                                        text = if (room == TvRoom.LIVING_ROOM) "TCL TV" else "Fire Stick • ${fireTvConfig.host}",
+                                        fontSize = 10.sp,
+                                        color = if (isSelected) ObsidianBg.copy(alpha = 0.78f) else MaterialTheme.colorScheme.onSurfaceVariant,
+                                        softWrap = false,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                    )
+                                }
+                            }
                         }
                     }
                 }
@@ -556,93 +669,7 @@ internal fun CinemaTabScreen(
                 }
             }
 
-            // 2. Cinema Bang Toggle Card with Animated Audio-Pulse Indicator
-            item(key = "cinema_bang_toggle_card") {
-                val bangBorderColor by animateColorAsState(
-                    targetValue = if (bangRunning) CinemaBangAccent else ObsidianHairline,
-                    animationSpec = spring(dampingRatio = Spring.DampingRatioMediumBouncy),
-                    label = "cinemaBangBorder",
-                )
-                val bangBgColor by animateColorAsState(
-                    targetValue = if (bangRunning) CinemaBangAccent.copy(alpha = 0.14f) else ObsidianSurface,
-                    animationSpec = spring(dampingRatio = Spring.DampingRatioMediumBouncy),
-                    label = "cinemaBangBg",
-                )
-
-                Surface(
-                    onClick = ::toggleCinemaBang,
-                    modifier = Modifier.fillMaxWidth(),
-                    shape = RoundedCornerShape(20.dp),
-                    color = bangBgColor,
-                    border = BorderStroke(if (bangRunning) 1.5.dp else 1.dp, bangBorderColor),
-                ) {
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(horizontal = 16.dp, vertical = 14.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(14.dp),
-                    ) {
-                        Box(
-                            modifier = Modifier
-                                .size(44.dp)
-                                .clip(CircleShape)
-                                .background(
-                                    if (bangRunning) CinemaBangAccent.copy(alpha = 0.24f)
-                                    else ObsidianSurfaceElevated
-                                ),
-                            contentAlignment = Alignment.Center,
-                        ) {
-                            AudioPulseIndicator(
-                                isActive = bangRunning,
-                                accentColor = CinemaBangAccent,
-                                liveLevel = if (demoState.enabled) 0.55f else cinemaBangState.bassLevel,
-                            )
-                        }
-
-                        Column(
-                            modifier = Modifier.weight(1f),
-                            verticalArrangement = Arrangement.spacedBy(2.dp),
-                        ) {
-                            Text(
-                                text = if (bangRunning) "Cinema Bang • Active" else "Cinema Bang",
-                                style = MaterialTheme.typography.titleSmall,
-                                fontWeight = FontWeight.Bold,
-                                color = MaterialTheme.colorScheme.onSurface,
-                            )
-                            Text(
-                                text = if (bangRunning) {
-                                    "Listening (<180Hz) • $bangFlashes impact flash${if (bangFlashes == 1) "" else "es"} • Tap to stop"
-                                } else {
-                                    "Local TCP 6668 sub-bass impact flash • Tap to arm"
-                                },
-                                style = MaterialTheme.typography.bodySmall,
-                                color = if (bangRunning) ChampagneGold else MaterialTheme.colorScheme.onSurfaceVariant,
-                                maxLines = 2,
-                            )
-                        }
-
-                        Surface(
-                            shape = RoundedCornerShape(999.dp),
-                            color = if (bangRunning) CinemaBangAccent else ObsidianSurfaceElevated,
-                            border = BorderStroke(1.dp, if (bangRunning) CinemaBangAccent else ObsidianHairline),
-                        ) {
-                            Text(
-                                text = if (bangRunning) "LIVE" else "ARM",
-                                modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
-                                fontSize = 11.sp,
-                                fontWeight = FontWeight.Bold,
-                                letterSpacing = 0.6.sp,
-                                color = if (bangRunning) ObsidianBg else MaterialTheme.colorScheme.onSurface,
-                                softWrap = false,
-                                maxLines = 1,
-                            )
-                        }
-                    }
-                }
-            }
-
-            // 2b. Drum & Bass Party Mode (prefers TCL TV YouTube if paired, else phone YouTube)
+            // 2. Drum & Bass Party Mode (prefers active TV YouTube if enabled, else phone YouTube)
             item(key = "cinema_dnb_party_card") {
                 DrumAndBassPartyCard(
                     partyState = partyState,
@@ -653,6 +680,7 @@ internal fun CinemaTabScreen(
                             statusMessage = DrumAndBassController.startParty(
                                 context = context,
                                 preferTv = targetOnTv,
+                                tvRoom = selectedRoom,
                                 isDemoMode = demoState.enabled,
                             )
                         }
@@ -704,7 +732,11 @@ internal fun CinemaTabScreen(
                                     border = BorderStroke(1.dp, ChampagneGold.copy(alpha = 0.45f)),
                                 ) {
                                     Text(
-                                        text = if (targetOnTv) "📺 TCL TV" else "📱 Phone",
+                                        text = when {
+                                            !targetOnTv -> "📱 Phone"
+                                            isBedroom -> "🔥 Fire TV"
+                                            else -> "📺 TCL TV"
+                                        },
                                         modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp),
                                         style = MaterialTheme.typography.labelSmall,
                                         fontWeight = FontWeight.SemiBold,
@@ -813,43 +845,78 @@ internal fun CinemaTabScreen(
                             horizontalArrangement = Arrangement.SpaceBetween,
                         ) {
                             Text(
-                                text = "TV & Soundbar Remote",
+                                text = if (isBedroom) "Bedroom Fire TV Remote" else "TV & Soundbar Remote",
                                 style = MaterialTheme.typography.titleSmall,
                                 fontWeight = FontWeight.Bold,
                                 color = MaterialTheme.colorScheme.onSurface,
                             )
                             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                                Surface(
-                                    onClick = ::sendGuide,
-                                    shape = RoundedCornerShape(999.dp),
-                                    color = ObsidianSurfaceElevated,
-                                    border = BorderStroke(1.dp, ChampagneGold.copy(alpha = 0.55f)),
-                                ) {
-                                    Text(
-                                        text = "📺 Guide",
-                                        modifier = Modifier.padding(horizontal = 11.dp, vertical = 6.dp),
-                                        style = MaterialTheme.typography.labelSmall,
-                                        fontWeight = FontWeight.SemiBold,
-                                        color = ChampagneGold,
-                                        softWrap = false,
-                                        maxLines = 1,
-                                    )
-                                }
-                                Surface(
-                                    onClick = ::sendPower,
-                                    shape = CircleShape,
-                                    color = Color(0xFFE24C4B),
-                                ) {
-                                    Box(
-                                        modifier = Modifier.size(34.dp),
-                                        contentAlignment = Alignment.Center,
+                                if (isBedroom) {
+                                    Surface(
+                                        onClick = { sendBedroomPower(turnOn = true) },
+                                        shape = RoundedCornerShape(999.dp),
+                                        color = ChampagneGold.copy(alpha = 0.16f),
+                                        border = BorderStroke(1.dp, ChampagneGold.copy(alpha = 0.6f)),
                                     ) {
                                         Text(
-                                            text = "⏻",
-                                            color = Color.White,
-                                            fontSize = 15.sp,
+                                            text = "⏻ On",
+                                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
+                                            style = MaterialTheme.typography.labelSmall,
                                             fontWeight = FontWeight.Bold,
+                                            color = ChampagneGold,
+                                            softWrap = false,
+                                            maxLines = 1,
                                         )
+                                    }
+                                    Surface(
+                                        onClick = { sendBedroomPower(turnOn = false) },
+                                        shape = RoundedCornerShape(999.dp),
+                                        color = Color(0xFFE24C4B).copy(alpha = 0.18f),
+                                        border = BorderStroke(1.dp, Color(0xFFE24C4B).copy(alpha = 0.7f)),
+                                    ) {
+                                        Text(
+                                            text = "☾ Off",
+                                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
+                                            style = MaterialTheme.typography.labelSmall,
+                                            fontWeight = FontWeight.Bold,
+                                            color = Color(0xFFFF8A8A),
+                                            softWrap = false,
+                                            maxLines = 1,
+                                        )
+                                    }
+                                } else {
+                                    Surface(
+                                        onClick = ::sendGuide,
+                                        shape = RoundedCornerShape(999.dp),
+                                        color = ObsidianSurfaceElevated,
+                                        border = BorderStroke(1.dp, ChampagneGold.copy(alpha = 0.55f)),
+                                    ) {
+                                        Text(
+                                            text = "📺 Guide",
+                                            modifier = Modifier.padding(horizontal = 11.dp, vertical = 6.dp),
+                                            style = MaterialTheme.typography.labelSmall,
+                                            fontWeight = FontWeight.SemiBold,
+                                            color = ChampagneGold,
+                                            softWrap = false,
+                                            maxLines = 1,
+                                        )
+                                    }
+                                    Surface(
+                                        onClick = ::sendPower,
+                                        shape = CircleShape,
+                                        color = Color(0xFFE24C4B),
+                                    ) {
+                                        Box(
+                                            modifier = Modifier.size(34.dp),
+                                            contentAlignment = Alignment.Center,
+                                        ) {
+                                            Text(
+                                                text = "⏻",
+                                                color = Color.White,
+                                                fontSize = 15.sp,
+                                                fontWeight = FontWeight.Bold,
+                                            )
+                                        }
                                     }
                                 }
                             }

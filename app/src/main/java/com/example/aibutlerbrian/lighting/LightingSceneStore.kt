@@ -31,16 +31,54 @@ enum class SpotlightPreset(
     val swatchHex: Long,
     val irColorName: String?,
 ) {
+    ON("on", "On", 0xFFE5C07B, null),
+    OFF("off", "Off", 0xFF525B56, null),
     RED("red", "Red", 0xFFE24C4B, "red"),
     BLUE("blue", "Blue", 0xFF3B82F6, "blue"),
     GREEN("green", "Green", 0xFF22C55E, "green"),
     WARM_WHITE("warm_white", "Warm White", 0xFFFFD27D, "white"),
-    OFF("off", "Off", 0xFF525B56, null);
+    FADE("fade", "Fade", 0xFFE5C07B, null);
+
+    val isRainbowEffect: Boolean get() = this == FADE
 
     companion object {
+        val COLOR_PRESETS: List<SpotlightPreset> = listOf(RED, BLUE, GREEN, WARM_WHITE, FADE)
+
         fun fromKey(key: String?): SpotlightPreset? =
             entries.firstOrNull { it.key == key }
     }
+}
+
+enum class BrothersPreset(
+    val key: String,
+    val label: String,
+    val swatchHex: Long,
+    val sceneHint: String,
+) {
+    ON("on", "On", 0xFFE5C07B, "e.g. brothers on / turn on brothers"),
+    OFF("off", "Off", 0xFF525B56, "e.g. brothers off / turn off brothers"),
+    DAY("day", "Day", 0xFFFFE49E, "e.g. turn brothers to day"),
+    NIGHT("night", "Night", 0xFF6366F1, "e.g. turn brothers to night"),
+    COLOUR_PLUS("colour_plus", "Colour+", 0xFFA855F7, "e.g. brothers plus colour");
+
+    companion object {
+        val MODE_PRESETS: List<BrothersPreset> = listOf(DAY, NIGHT, COLOUR_PLUS)
+
+        fun fromKey(key: String?): BrothersPreset? =
+            entries.firstOrNull { it.key == key }
+    }
+}
+
+data class BrothersShadowState(
+    val activeKey: String = BrothersPreset.OFF.key,
+    val activeLabel: String = BrothersPreset.OFF.label,
+    val tuyaHomeId: String = "",
+    val tuyaSceneId: String = "",
+    val tuyaSceneName: String = "",
+    val updatedAtMillis: Long = 0L,
+) {
+    val isOn: Boolean get() = activeKey != BrothersPreset.OFF.key
+    val hasSceneId: Boolean get() = tuyaHomeId.isNotBlank() && tuyaSceneId.isNotBlank()
 }
 
 data class SpotlightSceneMapping(
@@ -51,6 +89,16 @@ data class SpotlightSceneMapping(
 ) {
     val isMapped: Boolean get() = tuyaHomeId.isNotBlank() && tuyaSceneId.isNotBlank()
 }
+
+data class DynamicSpotlightSceneOption(
+    val colorKey: String,
+    val label: String,
+    val swatchHex: Long,
+    val tuyaHomeId: String,
+    val tuyaSceneId: String,
+    val tuyaSceneName: String,
+    val isRainbowEffect: Boolean = false,
+)
 
 data class SpotlightShadowState(
     val activeColorKey: String = SpotlightPreset.OFF.key,
@@ -159,6 +207,9 @@ object LightingSceneStore {
     private const val KEY_SCENES_JSON = "saved_scenes_json"
     private const val KEY_SPOTLIGHT_SHADOW_JSON = "spotlight_shadow_json"
     private const val KEY_SPOTLIGHT_MAPPINGS_JSON = "spotlight_mappings_json"
+    private const val KEY_BROTHERS_SHADOW_JSON = "brothers_shadow_json"
+    private const val KEY_BROTHERS_MAPPINGS_JSON = "brothers_mappings_json"
+    private const val KEY_SYNCED_TUYA_SCENES_JSON = "synced_tuya_scenes_json"
 
     private val tuyaClient by lazy { TuyaCloudClient() }
     private val leproClient by lazy { LeproCloudClient() }
@@ -171,6 +222,15 @@ object LightingSceneStore {
 
     private val _spotlightMappings = MutableStateFlow<Map<String, SpotlightSceneMapping>>(emptyMap())
     val spotlightMappings: StateFlow<Map<String, SpotlightSceneMapping>> = _spotlightMappings.asStateFlow()
+
+    private val _brothersShadowState = MutableStateFlow(BrothersShadowState())
+    val brothersShadowState: StateFlow<BrothersShadowState> = _brothersShadowState.asStateFlow()
+
+    private val _brothersMappings = MutableStateFlow<Map<String, SpotlightSceneMapping>>(emptyMap())
+    val brothersMappings: StateFlow<Map<String, SpotlightSceneMapping>> = _brothersMappings.asStateFlow()
+
+    private val _syncedTuyaScenes = MutableStateFlow<List<TuyaScene>>(emptyList())
+    val syncedTuyaScenes: StateFlow<List<TuyaScene>> = _syncedTuyaScenes.asStateFlow()
 
     @Volatile
     private var loadedFromPrefs = false
@@ -194,6 +254,18 @@ object LightingSceneStore {
             _spotlightMappings.value = sp.getString(KEY_SPOTLIGHT_MAPPINGS_JSON, null)
                 ?.takeIf { it.isNotBlank() }
                 ?.let(::decodeMappings)
+                .orEmpty()
+            _brothersShadowState.value = sp.getString(KEY_BROTHERS_SHADOW_JSON, null)
+                ?.takeIf { it.isNotBlank() }
+                ?.let(::decodeBrothersShadowState)
+                ?: BrothersShadowState()
+            _brothersMappings.value = sp.getString(KEY_BROTHERS_MAPPINGS_JSON, null)
+                ?.takeIf { it.isNotBlank() }
+                ?.let(::decodeMappings)
+                .orEmpty()
+            _syncedTuyaScenes.value = sp.getString(KEY_SYNCED_TUYA_SCENES_JSON, null)
+                ?.takeIf { it.isNotBlank() }
+                ?.let(::decodeSyncedTuyaScenes)
                 .orEmpty()
             loadedFromPrefs = true
         }
@@ -302,6 +374,156 @@ object LightingSceneStore {
         return updated
     }
 
+    fun updateSyncedTuyaScenes(context: Context, scenes: List<TuyaScene>) {
+        ensureLoaded(context)
+        _syncedTuyaScenes.value = scenes
+        prefs(context).edit {
+            putString(KEY_SYNCED_TUYA_SCENES_JSON, encodeSyncedTuyaScenes(scenes))
+        }
+    }
+
+    /**
+     * Auto-matches a colour swatch hex to a dynamic spotlight scene label
+     * (Red, Blue, Green, Purple, Orange, Pink, Yellow, Cyan, Warm White, etc.,
+     * with a neutral fallback for custom names).
+     */
+    internal fun swatchHexForColorName(rawLabel: String): Long {
+        val norm = rawLabel.trim().lowercase(Locale.UK)
+            .replace('-', ' ')
+            .replace('_', ' ')
+            .replace(Regex("\\s+"), " ")
+        return when {
+            norm == "on" -> SpotlightPreset.ON.swatchHex
+            norm == "off" -> SpotlightPreset.OFF.swatchHex
+            norm.contains("warm") || norm.contains("soft white") || norm.contains("candle") -> 0xFFFFD27DL
+            norm.contains("cool white") || norm.contains("daylight") || norm == "white" -> 0xFFF5F6F8L
+            norm.contains("red") || norm.contains("crimson") || norm.contains("scarlet") -> 0xFFE24C4BL
+            norm.contains("orange") || norm.contains("amber") || norm.contains("peach") || norm.contains("coral") -> 0xFFFF8A2BL
+            norm.contains("yellow") || norm.contains("gold") -> 0xFFFACC15L
+            norm.contains("green") || norm.contains("emerald") || norm.contains("lime") || norm.contains("jungle") -> 0xFF22C55EL
+            norm.contains("cyan") || norm.contains("aqua") || norm.contains("turquoise") || norm.contains("teal") -> 0xFF06B6D4L
+            norm.contains("sky blue") || norm.contains("light blue") || norm.contains("ice") -> 0xFF38BDF8L
+            norm.contains("blue") || norm.contains("navy") || norm.contains("cobalt") -> 0xFF3B82F6L
+            norm.contains("purple") || norm.contains("violet") || norm.contains("lavender") || norm.contains("lilac") || norm.contains("indigo") -> 0xFFA855F7L
+            norm.contains("pink") || norm.contains("magenta") || norm.contains("rose") || norm.contains("fuchsia") -> 0xFFEC4899L
+            norm.contains("fade") || norm.contains("rainbow") || norm.contains("smooth") || norm.contains("cycle") || norm.contains("flash") || norm.contains("strobe") -> 0xFFE5C07BL
+            else -> 0xFF94A3B8L
+        }
+    }
+
+    internal fun swatchHexForShadowState(shadow: SpotlightShadowState): Long {
+        SpotlightPreset.fromKey(shadow.activeColorKey)?.let { return it.swatchHex }
+        return swatchHexForColorName(shadow.activeColorLabel.ifBlank { shadow.activeColorKey })
+    }
+
+    /**
+     * Detects every synced Tuya Tap-to-Run scene whose name starts with `"spots "`
+     * (case-insensitive, excluding `spots on` and `spots off`), strips `"spots "`
+     * (and optional `"to "`), capitalises the label, auto-matches a swatch colour,
+     * and deduplicates scenes with identical names (keeping the first match).
+     */
+    internal fun extractDynamicSpotlightColors(scenes: List<TuyaScene>): List<DynamicSpotlightSceneOption> {
+        if (scenes.isEmpty()) return emptyList()
+        val seenKeys = LinkedHashSet<String>()
+        val result = mutableListOf<DynamicSpotlightSceneOption>()
+
+        for (scene in scenes) {
+            val trimmedName = scene.name.trim().replace(Regex("\\s+"), " ")
+            if (!trimmedName.startsWith("spots ", ignoreCase = true)) continue
+
+            var remainder = trimmedName.substring(6).trim()
+            if (remainder.startsWith("to ", ignoreCase = true) && remainder.length > 3) {
+                remainder = remainder.substring(3).trim()
+            }
+            if (remainder.isBlank()) continue
+
+            val lowerRemainder = remainder.lowercase(Locale.UK)
+            if (lowerRemainder == "on" || lowerRemainder == "off") continue
+
+            val dedupeKey = lowerRemainder
+            if (!seenKeys.add(dedupeKey)) continue
+
+            val label = remainder
+                .split(Regex("\\s+"))
+                .filter { it.isNotEmpty() }
+                .joinToString(" ") { word ->
+                    word.replaceFirstChar { ch -> ch.titlecase(Locale.UK) }
+                }
+            val colorKey = normalizeSpotlightColorKey(remainder).ifBlank { dedupeKey.replace(' ', '_') }
+            val isRainbow = colorKey == SpotlightPreset.FADE.key ||
+                lowerRemainder.contains("fade") ||
+                lowerRemainder.contains("rainbow") ||
+                lowerRemainder.contains("cycle")
+            result.add(
+                DynamicSpotlightSceneOption(
+                    colorKey = colorKey,
+                    label = label,
+                    swatchHex = swatchHexForColorName(label),
+                    tuyaHomeId = scene.homeId,
+                    tuyaSceneId = scene.id,
+                    tuyaSceneName = scene.name,
+                    isRainbowEffect = isRainbow,
+                )
+            )
+        }
+        return result
+    }
+
+    /**
+     * Triggers a specific dynamic Tuya Tap-to-Run spotlight colour scene directly by its synced
+     * Scene ID and updates the local Spotlights Shadow State text and indicator dot to match.
+     */
+    suspend fun triggerDynamicSpotlightScene(
+        context: Context,
+        option: DynamicSpotlightSceneOption,
+    ): Result<String> {
+        ensureLoaded(context)
+        val appContext = context.applicationContext
+        val tuyaCreds = TuyaPrefs.loadCredentials(appContext)
+        if (!tuyaCreds.isConfigured) {
+            return Result.failure(IllegalStateException("Configure Tuya Cloud credentials first."))
+        }
+
+        return withContext(Dispatchers.IO) {
+            try {
+                tuyaClient.triggerScene(tuyaCreds, option.tuyaHomeId, option.tuyaSceneId)
+                val standardPreset = SpotlightPreset.fromKey(option.colorKey)
+                if (standardPreset != null) {
+                    saveSpotlightMapping(
+                        context = appContext,
+                        preset = standardPreset,
+                        tuyaHomeId = option.tuyaHomeId,
+                        tuyaSceneId = option.tuyaSceneId,
+                        tuyaSceneName = option.tuyaSceneName,
+                    )
+                } else {
+                    saveCustomSpotlightMapping(
+                        context = appContext,
+                        colorKey = option.colorKey,
+                        tuyaHomeId = option.tuyaHomeId,
+                        tuyaSceneId = option.tuyaSceneId,
+                        tuyaSceneName = option.tuyaSceneName,
+                    )
+                }
+                val shadow = SpotlightShadowState(
+                    activeColorKey = option.colorKey,
+                    activeColorLabel = option.label,
+                    tuyaHomeId = option.tuyaHomeId,
+                    tuyaSceneId = option.tuyaSceneId,
+                    tuyaSceneName = option.tuyaSceneName,
+                    updatedAtMillis = System.currentTimeMillis(),
+                )
+                updateShadowState(appContext, shadow)
+                Result.success("Spotlights → ${option.label} (Tap-to-Run: ${option.tuyaSceneName}).")
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Throwable) {
+                Log.d(TAG, "Dynamic spotlight scene '${option.tuyaSceneName}' failed: ${e.message}")
+                Result.failure(e)
+            }
+        }
+    }
+
     fun updateShadowState(context: Context, state: SpotlightShadowState): SpotlightShadowState {
         ensureLoaded(context)
         _spotlightShadowState.value = state
@@ -342,27 +564,242 @@ object LightingSceneStore {
         return matchedCount
     }
 
+    fun saveBrothersMapping(
+        context: Context,
+        preset: BrothersPreset,
+        tuyaHomeId: String,
+        tuyaSceneId: String,
+        tuyaSceneName: String = "",
+    ): Map<String, SpotlightSceneMapping> {
+        ensureLoaded(context)
+        val updated = _brothersMappings.value.toMutableMap()
+        val cleanedSceneId = tuyaSceneId.trim()
+        val cleanedHomeId = tuyaHomeId.trim()
+        if (cleanedSceneId.isEmpty()) {
+            updated.remove(preset.key)
+        } else {
+            updated[preset.key] = SpotlightSceneMapping(
+                presetKey = preset.key,
+                tuyaHomeId = cleanedHomeId,
+                tuyaSceneId = cleanedSceneId,
+                tuyaSceneName = tuyaSceneName.trim(),
+            )
+        }
+        persistBrothersMappings(context, updated)
+        return updated
+    }
+
+    fun updateBrothersShadowState(context: Context, state: BrothersShadowState): BrothersShadowState {
+        ensureLoaded(context)
+        _brothersShadowState.value = state
+        prefs(context).edit {
+            putString(KEY_BROTHERS_SHADOW_JSON, encodeBrothersShadowState(state).toString())
+        }
+        return state
+    }
+
+    /**
+     * Auto-matches discovered Tuya Tap-to-Run scenes to Brothers presets
+     * (e.g., "brothers on", "turn on brothers", "brothers off", "turn brothers to day",
+     * "turn brothers to night", "brothers plus colour") when not already mapped.
+     */
+    fun autoMatchBrothersScenes(
+        context: Context,
+        discoveredScenes: List<TuyaScene>,
+        overwriteExisting: Boolean = false,
+    ): Int {
+        ensureLoaded(context)
+        if (discoveredScenes.isEmpty()) return 0
+        val updated = _brothersMappings.value.toMutableMap()
+        var matchedCount = 0
+
+        for (preset in BrothersPreset.entries) {
+            if (!overwriteExisting && updated[preset.key]?.isMapped == true) continue
+            val match = findBestTuyaSceneForBrothersPreset(preset, discoveredScenes) ?: continue
+            updated[preset.key] = SpotlightSceneMapping(
+                presetKey = preset.key,
+                tuyaHomeId = match.homeId,
+                tuyaSceneId = match.id,
+                tuyaSceneName = match.name,
+            )
+            matchedCount++
+        }
+        if (matchedCount > 0) {
+            persistBrothersMappings(context, updated)
+        }
+        return matchedCount
+    }
+
+    private fun matchesWordOrPhrase(text: String, keyword: String): Boolean {
+        val lower = text.lowercase(Locale.UK)
+        return if (keyword.length <= 3 && !keyword.contains(' ')) {
+            Regex("""(?i)(^|[^a-z0-9])${Regex.escape(keyword)}($|[^a-z0-9])""").containsMatchIn(lower)
+        } else {
+            lower.contains(keyword)
+        }
+    }
+
+    internal fun findBestTuyaSceneForBrothersPreset(
+        preset: BrothersPreset,
+        scenes: List<TuyaScene>,
+    ): TuyaScene? {
+        if (scenes.isEmpty()) return null
+        val brotherScenes = scenes.filter { it.name.lowercase(Locale.UK).contains("brother") }
+        if (brotherScenes.isEmpty()) return null
+
+        val exactPhrases = when (preset) {
+            BrothersPreset.ON -> listOf("brothers on", "turn on brothers", "turn brothers on", "brother on")
+            BrothersPreset.OFF -> listOf("brothers off", "turn off brothers", "turn brothers off", "brother off")
+            BrothersPreset.DAY -> listOf("turn brothers to day", "brothers to day", "brothers day")
+            BrothersPreset.NIGHT -> listOf("turn brothers to night", "brothers to night", "brothers night")
+            BrothersPreset.COLOUR_PLUS -> listOf(
+                "brothers plus colour",
+                "brothers plus color",
+                "brothers colour+",
+                "brothers color+",
+                "brothers colour plus",
+                "brothers color plus",
+            )
+        }
+
+        for (phrase in exactPhrases) {
+            brotherScenes.firstOrNull { it.name.trim().lowercase(Locale.UK) == phrase }?.let { return it }
+        }
+        for (phrase in exactPhrases) {
+            brotherScenes.firstOrNull { it.name.lowercase(Locale.UK).contains(phrase) }?.let { return it }
+        }
+
+        return when (preset) {
+            BrothersPreset.ON -> brotherScenes.firstOrNull { scene ->
+                val lower = scene.name.lowercase(Locale.UK)
+                matchesWordOrPhrase(lower, "on") &&
+                    !matchesWordOrPhrase(lower, "off") &&
+                    !matchesWordOrPhrase(lower, "day") &&
+                    !matchesWordOrPhrase(lower, "night") &&
+                    !lower.contains("colour") &&
+                    !lower.contains("color")
+            }
+            BrothersPreset.OFF -> brotherScenes.firstOrNull { matchesWordOrPhrase(it.name, "off") }
+            BrothersPreset.DAY -> brotherScenes.firstOrNull { matchesWordOrPhrase(it.name, "day") }
+            BrothersPreset.NIGHT -> brotherScenes.firstOrNull { matchesWordOrPhrase(it.name, "night") }
+            BrothersPreset.COLOUR_PLUS -> brotherScenes.firstOrNull { scene ->
+                val lower = scene.name.lowercase(Locale.UK)
+                lower.contains("plus colour") ||
+                    lower.contains("plus color") ||
+                    lower.contains("colour+") ||
+                    lower.contains("color+") ||
+                    lower.contains("colour") ||
+                    lower.contains("color")
+            }
+        }
+    }
+
+    suspend fun triggerBrothersPreset(
+        context: Context,
+        preset: BrothersPreset,
+        preloadedScenes: List<TuyaScene>? = null,
+    ): Result<String> {
+        ensureLoaded(context)
+        val appContext = context.applicationContext
+        val tuyaCreds = TuyaPrefs.loadCredentials(appContext)
+        val mapping = _brothersMappings.value[preset.key]
+
+        if (!tuyaCreds.isConfigured) {
+            return Result.failure(IllegalStateException("Configure Tuya Cloud credentials first."))
+        }
+
+        return withContext(Dispatchers.IO) {
+            try {
+                val message: String
+                val usedHomeId: String
+                val usedSceneId: String
+                val usedSceneName: String
+
+                if (mapping != null && mapping.isMapped) {
+                    tuyaClient.triggerScene(tuyaCreds, mapping.tuyaHomeId, mapping.tuyaSceneId)
+                    usedHomeId = mapping.tuyaHomeId
+                    usedSceneId = mapping.tuyaSceneId
+                    usedSceneName = mapping.tuyaSceneName.ifBlank { "Brothers ${preset.label}" }
+                    message = "Brothers → ${preset.label} (Tap-to-Run: $usedSceneName)."
+                } else {
+                    val discovered = preloadedScenes?.takeIf { it.isNotEmpty() }
+                        ?: tuyaClient.getUserScenes(tuyaCreds)
+                    val autoScene = findBestTuyaSceneForBrothersPreset(preset, discovered)
+                        ?: return@withContext Result.failure(
+                            IllegalStateException(
+                                "No Tuya Tap-to-Run Scene mapped for Brothers '${preset.label}'. " +
+                                    "Open System → Sync Tuya Scenes to fetch and map your Brothers scenes."
+                            )
+                        )
+                    saveBrothersMapping(appContext, preset, autoScene.homeId, autoScene.id, autoScene.name)
+                    tuyaClient.triggerScene(tuyaCreds, autoScene.homeId, autoScene.id)
+                    usedHomeId = autoScene.homeId
+                    usedSceneId = autoScene.id
+                    usedSceneName = autoScene.name
+                    message = "Brothers → ${preset.label} (Tap-to-Run: ${autoScene.name})."
+                }
+
+                val shadow = BrothersShadowState(
+                    activeKey = preset.key,
+                    activeLabel = preset.label,
+                    tuyaHomeId = usedHomeId,
+                    tuyaSceneId = usedSceneId,
+                    tuyaSceneName = usedSceneName,
+                    updatedAtMillis = System.currentTimeMillis(),
+                )
+                updateBrothersShadowState(appContext, shadow)
+                Log.d(TAG, "Brothers preset '${preset.label}' triggered & shadow saved: $shadow")
+                Result.success(message)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Throwable) {
+                Log.d(TAG, "Brothers preset '${preset.label}' failed: ${e.message}")
+                Result.failure(e)
+            }
+        }
+    }
+
     internal fun findBestTuyaSceneForPreset(
         preset: SpotlightPreset,
         scenes: List<TuyaScene>,
     ): TuyaScene? {
+        val spotScenes = scenes.filter { it.name.lowercase(Locale.UK).contains("spot") }
+        if (preset == SpotlightPreset.ON) {
+            val onPhrases = listOf("spots on", "spot on", "turn on spots", "turn spots on")
+            for (p in onPhrases) {
+                spotScenes.firstOrNull { it.name.trim().lowercase(Locale.UK) == p }?.let { return it }
+            }
+            for (p in onPhrases) {
+                spotScenes.firstOrNull { it.name.lowercase(Locale.UK).contains(p) }?.let { return it }
+            }
+            spotScenes.firstOrNull { scene ->
+                val lower = scene.name.lowercase(Locale.UK)
+                matchesWordOrPhrase(lower, "on") &&
+                    !matchesWordOrPhrase(lower, "off") &&
+                    !matchesWordOrPhrase(lower, "red") &&
+                    !matchesWordOrPhrase(lower, "blue") &&
+                    !matchesWordOrPhrase(lower, "green") &&
+                    !lower.contains("warm") &&
+                    !lower.contains("white")
+            }?.let { return it }
+            return null
+        }
+
         val keywords = when (preset) {
             SpotlightPreset.RED -> listOf("red")
             SpotlightPreset.BLUE -> listOf("blue")
             SpotlightPreset.GREEN -> listOf("green")
             SpotlightPreset.WARM_WHITE -> listOf("warm white", "warm", "white")
-            SpotlightPreset.OFF -> listOf("off")
+            SpotlightPreset.FADE -> listOf("spots fade", "spot fade", "fade")
+            SpotlightPreset.OFF -> listOf("spots off", "spot off", "off")
+            SpotlightPreset.ON -> listOf("spots on", "spot on", "on")
         }
-        // Prefer scenes that mention "spot" + the color keyword
-        val spotScenes = scenes.filter {
-            val lower = it.name.lowercase(Locale.UK)
-            lower.contains("spot")
+        // Prefer scenes that mention "spot" + the keyword
+        for (kw in keywords) {
+            spotScenes.firstOrNull { matchesWordOrPhrase(it.name, kw) }?.let { return it }
         }
         for (kw in keywords) {
-            spotScenes.firstOrNull { it.name.lowercase(Locale.UK).contains(kw) }?.let { return it }
-        }
-        for (kw in keywords) {
-            scenes.firstOrNull { it.name.lowercase(Locale.UK).contains(kw) }?.let { return it }
+            scenes.firstOrNull { matchesWordOrPhrase(it.name, kw) }?.let { return it }
         }
         return null
     }
@@ -496,8 +933,11 @@ object LightingSceneStore {
                     usedSceneName = savedMapping.tuyaSceneName.ifBlank { "Spotlights $label" }
                 } else {
                     val discovered = preloadedScenes?.takeIf { it.isNotEmpty() }
+                        ?: _syncedTuyaScenes.value.takeIf { it.isNotEmpty() }
                         ?: try {
-                            tuyaClient.getUserScenes(tuyaCreds)
+                            tuyaClient.getUserScenes(tuyaCreds).also {
+                                if (it.isNotEmpty()) updateSyncedTuyaScenes(appContext, it)
+                            }
                         } catch (e: CancellationException) {
                             throw e
                         } catch (_: Exception) {
@@ -1052,6 +1492,13 @@ object LightingSceneStore {
         }
     }
 
+    private fun persistBrothersMappings(context: Context, map: Map<String, SpotlightSceneMapping>) {
+        _brothersMappings.value = map
+        prefs(context).edit {
+            putString(KEY_BROTHERS_MAPPINGS_JSON, encodeMappings(map))
+        }
+    }
+
     internal fun encodeScenes(list: List<SavedLightingScene>): String {
         val array = JSONArray()
         for (scene in list) {
@@ -1170,6 +1617,62 @@ object LightingSceneStore {
             tuyaSceneName = obj.optString("tuyaSceneName").trim(),
             updatedAtMillis = obj.optLong("updatedAtMillis", 0L),
         )
+    }
+
+    private fun encodeBrothersShadowState(state: BrothersShadowState): JSONObject = JSONObject()
+        .put("activeKey", state.activeKey)
+        .put("activeLabel", state.activeLabel)
+        .put("tuyaHomeId", state.tuyaHomeId)
+        .put("tuyaSceneId", state.tuyaSceneId)
+        .put("tuyaSceneName", state.tuyaSceneName)
+        .put("updatedAtMillis", state.updatedAtMillis)
+
+    private fun decodeBrothersShadowState(raw: String): BrothersShadowState? = try {
+        val obj = JSONObject(raw)
+        val key = obj.optString("activeKey").ifBlank { BrothersPreset.OFF.key }
+        val fallbackLabel = BrothersPreset.fromKey(key)?.label ?: "Off"
+        BrothersShadowState(
+            activeKey = key,
+            activeLabel = obj.optString("activeLabel").ifBlank { fallbackLabel },
+            tuyaHomeId = obj.optString("tuyaHomeId").trim(),
+            tuyaSceneId = obj.optString("tuyaSceneId").trim(),
+            tuyaSceneName = obj.optString("tuyaSceneName").trim(),
+            updatedAtMillis = obj.optLong("updatedAtMillis", 0L),
+        )
+    } catch (_: Exception) {
+        null
+    }
+
+    private fun encodeSyncedTuyaScenes(scenes: List<TuyaScene>): String {
+        val arr = JSONArray()
+        for (scene in scenes) {
+            arr.put(
+                JSONObject()
+                    .put("id", scene.id)
+                    .put("homeId", scene.homeId)
+                    .put("name", scene.name)
+            )
+        }
+        return arr.toString()
+    }
+
+    private fun decodeSyncedTuyaScenes(raw: String): List<TuyaScene> {
+        return try {
+            val arr = JSONArray(raw)
+            buildList {
+                for (i in 0 until arr.length()) {
+                    val obj = arr.optJSONObject(i) ?: continue
+                    val id = obj.optString("id").trim()
+                    val homeId = obj.optString("homeId").trim()
+                    val name = obj.optString("name").trim()
+                    if (id.isNotEmpty() && name.isNotEmpty()) {
+                        add(TuyaScene(id = id, homeId = homeId, name = name))
+                    }
+                }
+            }
+        } catch (_: Exception) {
+            emptyList()
+        }
     }
 
     private fun encodeMappings(map: Map<String, SpotlightSceneMapping>): String {

@@ -50,8 +50,6 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import com.example.aibutlerbrian.cinema.CinemaBangAccent
-import com.example.aibutlerbrian.cinema.CinemaBangService
 import com.example.aibutlerbrian.lepro.LeproPrefs
 import com.example.aibutlerbrian.lighting.LightingSceneStore
 import com.example.aibutlerbrian.lighting.SpotlightPreset
@@ -94,12 +92,10 @@ internal fun HomeTabScreen(
     val livePreset by MacroPrefs.activePreset.collectAsState()
     val liveSpotShadow by LightingSceneStore.spotlightShadowState.collectAsState()
     val savedScenes by LightingSceneStore.scenes.collectAsState()
-    val cinemaBangState by CinemaBangService.state.collectAsState()
     val partyState by DrumAndBassController.state.collectAsState()
 
     val activePreset = if (demoState.enabled) demoState.activePreset else livePreset
     val spotShadow = if (demoState.enabled) demoState.spotlightShadow else liveSpotShadow
-    val bangActive = if (demoState.enabled) demoState.cinemaBangActive else cinemaBangState.isRunning
     val auraColor = rememberAnimatedAuraColor(activePreset)
 
     var runningPreset by remember { mutableStateOf<CinemaPreset?>(null) }
@@ -335,7 +331,6 @@ internal fun HomeTabScreen(
                         isDemoMode = demoState.enabled,
                         demoOnCount = demoState.onBulbCount,
                         demoTotalCount = demoState.bulbs.size,
-                        bangActive = bangActive,
                         openLeproEnabled = cinemaConfig.openLeproApp,
                         runningMacro = runningMacro,
                         onRunCinemaMode = { triggerMacro(MacroType.CINEMA) },
@@ -652,7 +647,6 @@ private fun ActiveAtmosphereHeroCard(
     isDemoMode: Boolean,
     demoOnCount: Int,
     demoTotalCount: Int,
-    bangActive: Boolean,
     openLeproEnabled: Boolean,
     runningMacro: MacroType?,
     onRunCinemaMode: () -> Unit,
@@ -724,10 +718,10 @@ private fun ActiveAtmosphereHeroCard(
                             modifier = Modifier
                                 .size(7.dp)
                                 .clip(CircleShape)
-                                .background(if (bangActive) CinemaBangAccent else auraColor),
+                                .background(auraColor),
                         )
                         Text(
-                            text = if (bangActive) "Cinema Bang Live" else "Spots: $spotlightLabel",
+                            text = "Spots: $spotlightLabel",
                             style = MaterialTheme.typography.labelSmall,
                             color = MaterialTheme.colorScheme.onSurface,
                             softWrap = false,
