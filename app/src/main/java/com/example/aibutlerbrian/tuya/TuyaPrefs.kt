@@ -25,8 +25,18 @@ data class TuyaCredentials(
     val accessSecret: String = "",
     val userUid: String = ""
 ) {
+    val cleanAccessId: String get() = accessId.trim()
+    val cleanAccessSecret: String get() = accessSecret.trim()
+    val cleanUserUid: String get() = userUid.trim()
+
+    fun trimmed(): TuyaCredentials = TuyaCredentials(
+        accessId = cleanAccessId,
+        accessSecret = cleanAccessSecret,
+        userUid = cleanUserUid
+    )
+
     val isConfigured: Boolean
-        get() = accessId.isNotBlank() && accessSecret.isNotBlank() && userUid.isNotBlank()
+        get() = cleanAccessId.isNotBlank() && cleanAccessSecret.isNotBlank() && cleanUserUid.isNotBlank()
 }
 
 object TuyaPrefs {
@@ -48,7 +58,7 @@ object TuyaPrefs {
             accessId = resolveWithFallback(sp.getString(KEY_ACCESS_ID, null), BuildConfig.TUYA_ACCESS_ID),
             accessSecret = resolveWithFallback(sp.getString(KEY_ACCESS_SECRET, null), BuildConfig.TUYA_ACCESS_SECRET),
             userUid = resolveWithFallback(sp.getString(KEY_USER_UID, null), BuildConfig.TUYA_USER_UID),
-        )
+        ).trimmed()
     }
 
     /**
@@ -62,16 +72,19 @@ object TuyaPrefs {
         val storedUid = sp.getString(KEY_USER_UID, null)?.trim().orEmpty()
         val editor = sp.edit()
         var dirty = false
-        if (storedId.isEmpty() && BuildConfig.TUYA_ACCESS_ID.isNotBlank()) {
-            editor.putString(KEY_ACCESS_ID, BuildConfig.TUYA_ACCESS_ID.trim())
+        val defaultId = BuildConfig.TUYA_ACCESS_ID.trim()
+        val defaultSecret = BuildConfig.TUYA_ACCESS_SECRET.trim()
+        val defaultUid = BuildConfig.TUYA_USER_UID.trim()
+        if (storedId.isEmpty() && defaultId.isNotBlank()) {
+            editor.putString(KEY_ACCESS_ID, defaultId)
             dirty = true
         }
-        if (storedSecret.isEmpty() && BuildConfig.TUYA_ACCESS_SECRET.isNotBlank()) {
-            editor.putString(KEY_ACCESS_SECRET, BuildConfig.TUYA_ACCESS_SECRET.trim())
+        if (storedSecret.isEmpty() && defaultSecret.isNotBlank()) {
+            editor.putString(KEY_ACCESS_SECRET, defaultSecret)
             dirty = true
         }
-        if (storedUid.isEmpty() && BuildConfig.TUYA_USER_UID.isNotBlank()) {
-            editor.putString(KEY_USER_UID, BuildConfig.TUYA_USER_UID.trim())
+        if (storedUid.isEmpty() && defaultUid.isNotBlank()) {
+            editor.putString(KEY_USER_UID, defaultUid)
             dirty = true
         }
         if (dirty) editor.apply()

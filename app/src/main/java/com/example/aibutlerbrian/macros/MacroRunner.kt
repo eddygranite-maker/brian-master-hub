@@ -684,10 +684,10 @@ object MacroRunner {
     }
 
     internal val FALLBACK_LEPRO_PACKAGES = listOf(
+        "com.lepro.home",
         "com.lepro.smart",
         "com.lepro.light",
         "com.lepro.lampux",
-        "com.lepro.home",
         "com.lepro.app",
         "com.lepro.ai",
         "com.lepro.iot",

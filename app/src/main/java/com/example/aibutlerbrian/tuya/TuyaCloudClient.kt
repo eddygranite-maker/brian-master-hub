@@ -679,19 +679,44 @@ class TuyaCloudClient(
         cachedToken = null
     }
 
+    fun resolveBaseUrl(credentials: TuyaCredentials): String {
+        if (baseUrl != DEFAULT_BASE_URL) return baseUrl
+        val uid = credentials.cleanUserUid.lowercase(Locale.UK)
+        return when {
+            uid.startsWith("us") || uid.startsWith("az") -> "https://openapi.tuyaus.com"
+            uid.startsWith("cn") -> "https://openapi.tuyacn.com"
+            uid.startsWith("in") -> "https://openapi.tuyain.com"
+            else -> DEFAULT_BASE_URL
+        }
+    }
+
+    fun activeEndpointHost(credentials: TuyaCredentials): String {
+        return resolveBaseUrl(credentials)
+            .removePrefix("https://")
+            .removePrefix("http://")
+            .trimEnd('/')
+    }
+
+    private fun fullEndpointUrl(path: String, credentials: TuyaCredentials): String {
+        val cleanPath = if (path.startsWith("/")) path else "/$path"
+        val effectiveBase = resolveBaseUrl(credentials).trimEnd('/')
+        return "$effectiveBase$cleanPath"
+    }
+
     suspend fun getAccessToken(
         credentials: TuyaCredentials,
         forceRefresh: Boolean = false
     ): String {
-        requireCredentials(credentials, requireUid = false)
+        val cleanCreds = credentials.trimmed()
+        requireCredentials(cleanCreds, requireUid = false)
         return tokenMutex.withLock {
             val now = System.currentTimeMillis()
             val existing = cachedToken
             if (
                 !forceRefresh &&
                 existing != null &&
-                existing.accessId == credentials.accessId &&
-                existing.accessSecret == credentials.accessSecret &&
+                existing.accessId == cleanCreds.accessId &&
+                existing.accessSecret == cleanCreds.accessSecret &&
                 now < existing.expireAtMillis
             ) {
                 return@withLock existing.accessToken
@@ -702,14 +727,14 @@ class TuyaCloudClient(
                 path = "/v1.0/token",
                 queryParams = mapOf("grant_type" to "1"),
                 body = "",
-                credentials = credentials,
+                credentials = cleanCreds,
                 accessToken = null
             )
             val result = root.optJSONObject("result")
                 ?: throw TuyaApiException(
                     code = null,
                     tuyaMessage = "Missing result in token response",
-                    endpoint = "/v1.0/token",
+                    endpoint = fullEndpointUrl("/v1.0/token", cleanCreds),
                     message = "Tuya token response missing result object."
                 )
 
@@ -718,15 +743,15 @@ class TuyaCloudClient(
                 throw TuyaApiException(
                     code = null,
                     tuyaMessage = "Empty access_token",
-                    endpoint = "/v1.0/token",
+                    endpoint = fullEndpointUrl("/v1.0/token", cleanCreds),
                     message = "Tuya returned an empty access_token."
                 )
             }
             val expireSeconds = result.optLong("expire_time", 7200L)
             val ttlMillis = ((expireSeconds - TOKEN_EXPIRY_BUFFER_SECONDS).coerceAtLeast(30L)) * 1000L
             cachedToken = CachedToken(
-                accessId = credentials.accessId,
-                accessSecret = credentials.accessSecret,
+                accessId = cleanCreds.accessId,
+                accessSecret = cleanCreds.accessSecret,
                 accessToken = token,
                 expireAtMillis = System.currentTimeMillis() + ttlMillis
             )
@@ -1672,25 +1697,26 @@ class TuyaCloudClient(
         body: String = "",
         credentials: TuyaCredentials
     ): JSONObject {
-        val token = getAccessToken(credentials, forceRefresh = false)
+        val cleanCreds = credentials.trimmed()
+        val token = getAccessToken(cleanCreds, forceRefresh = false)
         return try {
             executeSignedRequest(
                 method = method,
                 path = path,
                 queryParams = queryParams,
                 body = body,
-                credentials = credentials,
+                credentials = cleanCreds,
                 accessToken = token
             )
         } catch (e: TuyaApiException) {
             if (e.code == TUYA_ERR_TOKEN_INVALID || e.code == TUYA_ERR_TOKEN_EXPIRED) {
-                val freshToken = getAccessToken(credentials, forceRefresh = true)
+                val freshToken = getAccessToken(cleanCreds, forceRefresh = true)
                 executeSignedRequest(
                     method = method,
                     path = path,
                     queryParams = queryParams,
                     body = body,
-                    credentials = credentials,
+                    credentials = cleanCreds,
                     accessToken = freshToken
                 )
             } else {
@@ -1707,24 +1733,27 @@ class TuyaCloudClient(
         credentials: TuyaCredentials,
         accessToken: String?
     ): JSONObject = withContext(Dispatchers.IO) {
+        val cleanCreds = credentials.trimmed()
+        val effectiveBase = resolveBaseUrl(cleanCreds).trimEnd('/')
         val upperMethod = method.uppercase(Locale.US)
         val canonicalPath = buildCanonicalUrl(path, queryParams)
+        val fullUrl = "$effectiveBase$canonicalPath"
         val timestamp = System.currentTimeMillis().toString()
         val contentSha256 = sha256HexLower(body)
         val stringToSign = "$upperMethod\n$contentSha256\n\n$canonicalPath"
         val signPayload = buildString {
-            append(credentials.accessId)
+            append(cleanCreds.accessId)
             if (!accessToken.isNullOrEmpty()) {
                 append(accessToken)
             }
             append(timestamp)
             append(stringToSign)
         }
-        val sign = hmacSha256HexUpper(signPayload, credentials.accessSecret)
+        val sign = hmacSha256HexUpper(signPayload, cleanCreds.accessSecret)
 
         val requestBuilder = Request.Builder()
-            .url(baseUrl.trimEnd('/') + canonicalPath)
-            .header("client_id", credentials.accessId)
+            .url(fullUrl)
+            .header("client_id", cleanCreds.accessId)
             .header("sign", sign)
             .header("t", timestamp)
             .header("sign_method", "HMAC-SHA256")
@@ -1751,8 +1780,8 @@ class TuyaCloudClient(
             throw TuyaApiException(
                 code = null,
                 tuyaMessage = e.message,
-                endpoint = path,
-                message = "Network error calling $path: ${e.message ?: "connection failed"}",
+                endpoint = fullUrl,
+                message = "Network error calling $fullUrl: ${e.message ?: "connection failed"}",
                 cause = e
             )
         }
@@ -1776,8 +1805,8 @@ class TuyaCloudClient(
                 throw TuyaApiException(
                     code = tuyaCode,
                     tuyaMessage = tuyaMsg,
-                    endpoint = path,
-                    message = "$detail ($path)"
+                    endpoint = fullUrl,
+                    message = "$detail ($fullUrl)"
                 )
             }
 
@@ -1785,8 +1814,8 @@ class TuyaCloudClient(
                 throw TuyaApiException(
                     code = null,
                     tuyaMessage = "Invalid JSON response",
-                    endpoint = path,
-                    message = "Unexpected non-JSON response from $path: ${rawBody.take(160)}"
+                    endpoint = fullUrl,
+                    message = "Unexpected non-JSON response from $fullUrl: ${rawBody.take(160)}"
                 )
             }
 
@@ -1796,8 +1825,8 @@ class TuyaCloudClient(
                 throw TuyaApiException(
                     code = code,
                     tuyaMessage = msg,
-                    endpoint = path,
-                    message = "Tuya error ${code ?: "?"}: $msg ($path)"
+                    endpoint = fullUrl,
+                    message = "Tuya error ${code ?: "?"}: $msg ($fullUrl)"
                 )
             }
 
@@ -1806,19 +1835,20 @@ class TuyaCloudClient(
     }
 
     private fun requireCredentials(credentials: TuyaCredentials, requireUid: Boolean) {
-        if (credentials.accessId.isBlank() || credentials.accessSecret.isBlank()) {
+        val cleanCreds = credentials.trimmed()
+        if (cleanCreds.accessId.isBlank() || cleanCreds.accessSecret.isBlank()) {
             throw TuyaApiException(
                 code = null,
                 tuyaMessage = "Missing Tuya Access ID or Access Secret",
-                endpoint = "config",
+                endpoint = fullEndpointUrl("config", cleanCreds),
                 message = "Configure Tuya Access ID and Access Secret in ⚙ Settings first."
             )
         }
-        if (requireUid && credentials.userUid.isBlank()) {
+        if (requireUid && cleanCreds.userUid.isBlank()) {
             throw TuyaApiException(
                 code = null,
                 tuyaMessage = "Missing Tuya User UID",
-                endpoint = "config",
+                endpoint = fullEndpointUrl("config", cleanCreds),
                 message = "Configure Tuya User UID in ⚙ Settings first."
             )
         }

@@ -22,6 +22,7 @@ import com.example.aibutlerbrian.lepro.LeproPrefs
 import com.example.aibutlerbrian.tuya.TuyaPrefs
 import com.example.aibutlerbrian.ui.DashboardScreen
 import com.example.aibutlerbrian.ui.theme.AIButlerBrianTheme
+import com.example.aibutlerbrian.v2.V2DeckTrackpadScreen
 import com.example.aibutlerbrian.voice.BrianWakeWordService
 
 class MainActivity : ComponentActivity() {
@@ -48,9 +49,15 @@ class MainActivity : ComponentActivity() {
                     modifier = Modifier.fillMaxSize(),
                     containerColor = MaterialTheme.colorScheme.background
                 ) { innerPadding ->
-                    DashboardScreen(
-                        modifier = Modifier.padding(innerPadding)
-                    )
+                    if (BuildConfig.IS_V2_EDITION) {
+                        V2DeckTrackpadScreen(
+                            modifier = Modifier.padding(innerPadding)
+                        )
+                    } else {
+                        DashboardScreen(
+                            modifier = Modifier.padding(innerPadding)
+                        )
+                    }
                 }
             }
         }

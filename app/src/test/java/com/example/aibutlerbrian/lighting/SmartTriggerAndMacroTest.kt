@@ -109,9 +109,9 @@ class SmartTriggerAndMacroTest {
 
         val packageFallback = listOf(
             "com.example.other" to "Clock",
-            "com.lepro.lampux" to "Smart Bulbs",
+            "com.lepro.home" to "Smart Bulbs",
         )
-        assertEquals("com.lepro.lampux", MacroRunner.selectLeproPackage(packageFallback))
+        assertEquals("com.lepro.home", MacroRunner.selectLeproPackage(packageFallback))
 
         assertNull(MacroRunner.selectLeproPackage(listOf("com.netflix.mediaclient" to "Netflix")))
 

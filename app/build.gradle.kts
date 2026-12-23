@@ -42,7 +42,7 @@ android {
         val tuyaAccessId = readConfigProp("TUYA_ACCESS_ID")
         val tuyaAccessSecret = readConfigProp("TUYA_ACCESS_SECRET")
         val tuyaUserUid = readConfigProp("TUYA_USER_UID")
-        val leproPackageName = readConfigProp("LEPRO_PACKAGE_NAME")
+        val leproPackageName = readConfigProp("LEPRO_PACKAGE_NAME", "com.lepro.home")
 
         buildConfigField("String", "GEMINI_API_KEY", "\"" + geminiApiKey.escapeForBuildConfig() + "\"")
         buildConfigField("String", "GEMINI_LIVE_API_KEY", "\"" + geminiLiveApiKey.escapeForBuildConfig() + "\"")
@@ -64,6 +64,19 @@ android {
                 getDefaultProguardFile("proguard-android-optimize.txt"),
                 "proguard-rules.pro"
             )
+        }
+    }
+    flavorDimensions += "edition"
+    productFlavors {
+        create("v1") {
+            dimension = "edition"
+            buildConfigField("Boolean", "IS_V2_EDITION", "false")
+        }
+        create("v2") {
+            dimension = "edition"
+            applicationIdSuffix = ".v2"
+            versionNameSuffix = "-v2"
+            buildConfigField("Boolean", "IS_V2_EDITION", "true")
         }
     }
     compileOptions {
