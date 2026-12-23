@@ -2,4 +2,6 @@
     <string name="app_name">AI Brian</string>
     <string name="accessibility_service_label">AI Brian screen control</string>
     <string name="accessibility_service_description">Allows Brian to press visible controls after you give a voice command.</string>
+    <string name="basics_widget_label">AI Brian Basics</string>
+    <string name="basics_widget_description">One-page control pad for Big Lamp, Spots, and Living Room TCL TV.</string>
 </resources>

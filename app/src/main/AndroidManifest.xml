@@ -174,6 +174,18 @@
                 android:name="android.accessibilityservice"
                 android:resource="@xml/accessibility_service_config" />
         </service>
+
+        <receiver
+            android:name=".widget.AiBrianBasicsWidgetReceiver"
+            android:exported="true"
+            android:label="@string/basics_widget_label">
+            <intent-filter>
+                <action android:name="android.appwidget.action.APPWIDGET_UPDATE" />
+            </intent-filter>
+            <meta-data
+                android:name="android.appwidget.provider"
+                android:resource="@xml/basics_widget_info" />
+        </receiver>
     </application>
 
 </manifest>
